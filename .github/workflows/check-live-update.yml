@@ -2,6 +2,12 @@ name: Play and update 0.1.3 from the live feed
 on:
   workflow_dispatch:
     inputs:
+      runners:
+        description: Select the standard test set or an alternative Apple silicon runner
+        type: choice
+        required: true
+        default: standard
+        options: [standard, apple15, apple26]
       phase:
         type: choice
         description: Exercise the current client or install the live update
@@ -15,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26, macos-15-intel]
+        os: ${{ fromJSON(inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
