@@ -1,0 +1,279 @@
+name: Play and update 0.1.3 from the live feed
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        description: Exercise the current client or install the live update
+        required: true
+        default: rehearse
+        options: [rehearse, live]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Verify the public 0.1.3 client
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Get-VerifiedRelease($version, $file, $digest, $output) {
+            gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
+            if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
+          }
+          if ($IsWindows) {
+            Get-VerifiedRelease v0.1.3 'Mushroom-Hollow-Windows-x64-0.1.3.zip' '43cdbf9cda33ac904713490c5e5e1b6821b9e6af6c1834a86a09dea10179fa21' old.zip
+          } else {
+            Get-VerifiedRelease v0.1.3 'Mushroom-Hollow-macOS-Universal-0.1.3.zip' '9571ce962258b84318fde7d6e0bc3c91fcd517b3195283bf3604ce049a816777' old.zip
+          }
+      - name: Play, update and check progress
+        env:
+          TEST_PHASE: ${{ inputs.phase }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
+          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
+          $resources = if ($IsWindows) {'data_Tower Defense_windows_x86_64'} else {
+            $arch = if ((uname -m) -eq 'arm64') {'arm64'} else {'x86_64'}
+            "Contents/Resources/data_Tower Defense_macos_$arch"
+          }
+          $base=(Get-Location).Path
+          $app = "$base/game/$folder"
+          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $log = "$data/logs/godot.log"
+          $save = "$data/hollow.mhs"
+          function Unpack($archive, $to) {
+            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
+            else {
+              ditto -x -k $archive $to
+              if ($LASTEXITCODE) {throw 'ditto failed'}
+              codesign --verify --verbose "$to/$folder"
+              if ($LASTEXITCODE) {throw 'App signature failed'}
+            }
+          }
+          function Spawn($exe, $flags) {
+            $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            Start-Process @options
+          }
+          function Open-Game($options) {
+            $game = Spawn "$app/$launcher" $options
+            if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'Launch failed' }
+            Get-Content $log
+            if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {throw 'Failed to initialize'}
+          }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $data)) {
+            throw 'A fresh hosted runner profile is required'
+          }
+          $env:HOLLOW_TEST_LOG="$base/qa-events.txt"
+          New-Item -ItemType File -Path $env:HOLLOW_TEST_LOG | Out-Null
+          $hook="$base/probe.gd".Replace('\','/')
+          @'
+          extends Node
+          
+          func buttons():
+              var result = {}
+              for b in get_tree().root.find_children("*", "Button", true, false):
+                  if b.is_visible_in_tree() and not b.disabled:
+                      result[b.text.strip_edges()] = b
+              return result
+          
+          func has_label(title):
+              for label in get_tree().root.find_children("*", "Label", true, false):
+                  if label.is_visible_in_tree() and label.text.strip_edges() == title:
+                      return true
+              return false
+          
+          func tap(key):
+              for down in [true, false]:
+                  var event = InputEventKey.new()
+                  event.keycode = key
+                  event.pressed = down
+                  get_viewport().push_input(event, true)
+          
+          func log_event(line):
+              print("LIVE_QA ", line)
+              var file = FileAccess.open(OS.get_environment("HOLLOW_TEST_LOG"), FileAccess.READ_WRITE)
+              file.seek_end()
+              file.store_line(line)
+              file.close()
+          
+          func fail(why):
+              log_event("FAIL " + why + " " + str(buttons().keys()))
+              get_tree().quit(3)
+          
+          func _ready():
+              var mode = OS.get_environment("HOLLOW_TEST_MODE")
+              if not mode in ["seed", "install", "inspect"]:
+                  return
+              await get_tree().create_timer(1.2).timeout
+              log_event("Started " + mode + " on " + DisplayServer.get_name())
+              if mode == "seed":
+                  var complete = false
+                  var launched = 0
+                  for i in range(600):
+                      var bar = buttons()
+                      if bar.has("Start campaign"):
+                          if launched != 4:
+                              return fail("Wrong tutorial wave count")
+                          bar["Start campaign"].pressed.emit()
+                          complete = true
+                          break
+                      elif bar.has("Resume"):
+                          bar["Resume"].pressed.emit()
+                      elif bar.has("Pause"):
+                          pass
+                      elif bar.has("Start wave"):
+                          if bar.has("1×") or bar.has("2×"):
+                              tap(KEY_F)
+                          else:
+                              launched += 1
+                              log_event("Tutorial wave " + str(launched))
+                              bar["Start wave"].pressed.emit()
+                      elif bar.has("Meet upgrades again"):
+                          tap(KEY_Q)
+                      else:
+                          tap(KEY_ENTER)
+                      await get_tree().create_timer(0.16).timeout
+                  if not complete:
+                      return fail("Lesson timeout")
+                  await get_tree().create_timer(0.5).timeout
+                  for key in [KEY_1, KEY_ENTER, KEY_RIGHT, KEY_RIGHT, KEY_ENTER, KEY_RIGHT, KEY_RIGHT, KEY_RIGHT, KEY_ENTER]:
+                      tap(key)
+                      await get_tree().create_timer(0.12).timeout
+                  if not buttons().has("Start wave"):
+                      return fail("Cannot launch Autumn")
+                  buttons()["Start wave"].pressed.emit()
+                  log_event("Autumn launched")
+                  for i in range(200):
+                      await get_tree().create_timer(0.25).timeout
+                      var bar = buttons()
+                      if bar.has("Resume"):
+                          bar["Resume"].pressed.emit()
+                      elif bar.has("Start wave"):
+                          break
+                      elif bar.has("1×") or bar.has("2×"):
+                          tap(KEY_F)
+                  if not buttons().has("Start wave"):
+                      return fail("Wave timeout")
+                  tap(KEY_R)
+                  await get_tree().create_timer(0.4).timeout
+                  if not buttons().has("Go home") or not has_label("+1"):
+                      return fail("No wave reward")
+                  buttons()["Go home"].pressed.emit()
+                  await get_tree().create_timer(0.8).timeout
+                  if not has_label("+1") or not has_label("Back home"):
+                      return fail("Missing village reward")
+                  log_event("PROGRESS_OK tutorial complete, Autumn wave 1, earned one Moonstone")
+                  get_tree().quit()
+              elif mode == "install":
+                  for i in range(60):
+                      if buttons().has("Update now"):
+                          break
+                      await get_tree().create_timer(0.25).timeout
+                  if not has_label("Update available") or not has_label("0.1.4") or not buttons().has("Later") or not buttons().has("Update now"):
+                      return fail("Missing automatic update offer")
+                  log_event("OFFER_OK 0.1.4")
+                  buttons()["Update now"].pressed.emit()
+                  await get_tree().create_timer(0.2).timeout
+                  if not has_label("Updating Mushroom Hollow") or not buttons().has("Cancel"):
+                      return fail("Transfer did not start")
+                  log_event("DOWNLOAD_STARTED")
+                  for i in range(900):
+                      await get_tree().create_timer(0.25).timeout
+                      if not buttons().has("Cancel"):
+                          return fail("Installer stopped")
+                  fail("Transfer timeout")
+              else:
+                  if not has_label("+1") or not has_label("Back home"):
+                      return fail("Lost village progress")
+                  for label in ["Menu", "Settings", "Updates"]:
+                      if not buttons().has(label):
+                          return fail("Missing " + label)
+                      buttons()[label].pressed.emit()
+                      await get_tree().create_timer(0.3).timeout
+                  if not has_label("0.1.4"):
+                      return fail("Wrong installed version")
+                  log_event("INSPECT_OK 0.1.4, retained tutorial and wave reward")
+                  get_tree().quit()
+          
+          '@ | Set-Content $hook -Encoding utf8NoBOM
+          function Run-UI($stage,$limit) {
+            $env:HOLLOW_TEST_MODE=$stage
+            $hookdir=Split-Path "$app/$launcher" -Parent
+            # The test uses a copy, leaving the reference archives unchanged.
+            $cfg="[autoload]`nLiveCheck=`"*$hook`"`n"
+            $cfg | Set-Content "$hookdir/override.cfg" -Encoding utf8NoBOM
+            if (!$IsWindows) { $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM }
+            $flags='--windowed --resolution 1100x700 --audio-driver Dummy --max-fps 30'
+            if (!$IsWindows) { $flags+=' --rendering-method gl_compatibility --rendering-driver opengl3' }
+            $game=Spawn "$app/$launcher" $flags
+            $exited=$game.WaitForExit($limit*1000)
+            Get-Content $env:HOLLOW_TEST_LOG
+            if (!$exited -or $game.ExitCode -ne 0) {
+              if(Test-Path $log) { Get-Content $log -Tail 24 }
+              throw "UI failure in $stage"
+            }
+          }
+          function Assert-Event($text) {
+            if (!(Select-String $env:HOLLOW_TEST_LOG -SimpleMatch $text -Quiet)) {throw "Missing $text"}
+          }
+          Unpack old.zip "$base/game"
+          Run-UI seed 140
+          Assert-Event 'PROGRESS_OK'
+          $first=(Get-FileHash $save).Hash
+          $key=(Get-FileHash "$save.key").Hash
+          $bak=(Get-FileHash "$save.bak").Hash
+          function Check-Progress {
+            if ((Get-FileHash $save).Hash -ne $first -or (Get-FileHash "$save.key").Hash -ne $key -or (Get-FileHash "$save.bak").Hash -ne $bak) { throw 'Profile, backup or key changed' }
+          }
+          $original=(Get-FileHash "$app/$resources/Tower Defense.dll").Hash
+          if ($env:TEST_PHASE -eq 'rehearse') {
+            Open-Game '--headless --quit-after 35'
+            Check-Progress
+            'Rehearsal complete, original profile and backup retained'
+            exit 0
+          }
+          if ($env:TEST_PHASE -ne 'live') {throw 'Unknown phase'}
+          Run-UI install 270
+          Assert-Event 'OFFER_OK 0.1.4'
+          Assert-Event 'DOWNLOAD_STARTED'
+          $work=@(Get-ChildItem "$base/game" -Force -Directory -Filter '.mh-update-*')
+          if ($work.Count -ne 1) {throw 'Expected one installation'}
+          $work=$work[0].FullName
+          for ($i=0; $i -lt 480 -and !(Test-Path "$work/done") -and !(Test-Path "$work/rolled-back"); $i++) { Start-Sleep -Milliseconds 250 }
+          if (!(Test-Path "$work/done") -or !(Test-Path "$work/started") -or (Get-Content "$work/started" -Raw) -ne '0.1.4') {
+            Get-ChildItem -Force $work
+            Get-Content $log -Tail 24
+            throw 'Automatic restart not confirmed'
+          }
+          Check-Progress
+          if ((Get-FileHash "$work/previous/$folder/$resources/Tower Defense.dll").Hash -ne $original) {throw 'Prior app missing'}
+          if ((Get-FileHash "$app/$resources/Tower Defense.dll").Hash -eq $original) {throw 'App unchanged'}
+          $copies=@(Get-ChildItem "$data/BeforeUpdates" -File -Filter 'Hollow-0.1.3-*.mhs')
+          if ($copies.Count -ne 1 -or $copies[0].Length -eq 0) {throw 'Missing recovery copy'}
+          'LIVE_INSTALL_OK 0.1.4 launched, retained previous app and created a local recovery copy'
+          Start-Sleep -Seconds 4
+          if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {Get-Content $log -Tail 20; throw 'Game error on restart'}
+          # Close only the new game launched in this disposable runner. The second
+          # check uses a copy, keeping the installed game free of the UI test driver.
+          $running=@(Get-Process -Name 'Mushroom Hollow' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Resolve-Path "$app/$launcher").Path })
+          if ($running.Count -ne 1) {throw 'Expected one running updated game'}
+          $running[0].Kill()
+          if (!$running[0].WaitForExit(30000)) {throw 'Cannot close updated process'}
+          Check-Progress
+          New-Item -Type Directory "$base/readback" | Out-Null
+          Copy-Item -LiteralPath $app -Destination "$base/readback/$folder" -Recurse
+          $app="$base/readback/$folder"
+          Run-UI inspect 60
+          Assert-Event 'INSPECT_OK'
+          Check-Progress
+          'LIVE_RESTART_OK 0.1.4 retained reward. Save, backup and key byte-identical after restart.'
