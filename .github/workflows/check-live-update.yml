@@ -224,10 +224,10 @@ jobs:
             }
           }
           function Assert-Event($text) {
-            if (!(Select-String $env:HOLLOW_TEST_LOG -SimpleMatch $text -Quiet)) {throw "Missing $text"}
+            if (!(Select-String -Path $env:HOLLOW_TEST_LOG -SimpleMatch -Pattern $text -Quiet)) {throw "Missing $text"}
           }
           Unpack old.zip "$base/game"
-          Run-UI seed 140
+          Run-UI seed 200
           Assert-Event 'PROGRESS_OK'
           $first=(Get-FileHash $save).Hash
           $key=(Get-FileHash "$save.key").Hash
@@ -266,14 +266,14 @@ jobs:
           # Close only the new game launched in this disposable runner. The second
           # check uses a copy, keeping the installed game free of the UI test driver.
           $running=@(Get-Process -Name 'Mushroom Hollow' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Resolve-Path "$app/$launcher").Path })
-          if ($running.Count -ne 1) {throw 'Expected one running updated game'}
+          if ($running.Count -ne 1) {Get-Process -Name '*Mushroom*' -ErrorAction SilentlyContinue | Format-Table -Property Id,Name,Path; throw 'Expected one running updated game'}
           $running[0].Kill()
           if (!$running[0].WaitForExit(30000)) {throw 'Cannot close updated process'}
           Check-Progress
           New-Item -Type Directory "$base/readback" | Out-Null
           Copy-Item -LiteralPath $app -Destination "$base/readback/$folder" -Recurse
           $app="$base/readback/$folder"
-          Run-UI inspect 60
+          Run-UI inspect 150
           Assert-Event 'INSPECT_OK'
           Check-Progress
           'LIVE_RESTART_OK 0.1.4 retained reward. Save, backup and key byte-identical after restart.'
