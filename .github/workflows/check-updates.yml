@@ -1,0 +1,110 @@
+name: Verify desktop updates
+on: workflow_dispatch
+permissions:
+  contents: write # Required to download a draft release
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 9
+    steps:
+      - name: Verify both release downloads
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Get-VerifiedRelease($version, $file, $digest, $output) {
+            gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
+            if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
+          }
+          if ($IsWindows) {
+            Get-VerifiedRelease v0.1.1 'Mushroom-Hollow-Windows-x64-ca0bf0b.zip' '881af1201d46f9e8847aa219db583ffd1bff35d2e03ba284d3c34a569b9cf5e6' old.zip
+            Get-VerifiedRelease v0.1.2 'Mushroom-Hollow-Windows-x64-0.1.2.zip' '934482ce73f2ba1b930e01d27685ad7218526085aff5ca1f66eda7fb443394de' new.zip
+          } else {
+            Get-VerifiedRelease v0.1.1 'Mushroom-Hollow-macOS-Universal-ca0bf0b.zip' '16a49be47b7ea6e56362dcdd809e21ce799408c93a3ddab59c7a806dbeaeb8d0' old.zip
+            Get-VerifiedRelease v0.1.2 'Mushroom-Hollow-macOS-Universal-0.1.2.zip' 'c66706c619bc029ea130166212c23ce191dc763d7420a7a50e8d9b3ae0e088ba' new.zip
+          }
+      - name: Probe automatic rollback and upgrade a real 0.1.1 profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
+          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
+          $resources = if ($IsWindows) {'data_Tower Defense_windows_x86_64'} else {
+            $arch = if ((uname -m) -eq 'arm64') {'arm64'} else {'x86_64'}
+            "Contents/Resources/data_Tower Defense_macos_$arch"
+          }
+          $base=(Get-Location).Path
+          $app = "$base/game/$folder"
+          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $log = "$data/logs/godot.log"
+          $save = "$data/hollow.mhs"
+          function Unpack($archive, $to) {
+            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
+            else {
+              ditto -x -k $archive $to
+              if ($LASTEXITCODE) {throw 'ditto failed'}
+              codesign --verify --verbose "$to/$folder"
+              if ($LASTEXITCODE) {throw 'App signature failed'}
+            }
+          }
+          function Spawn($exe, $flags) {
+            $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            Start-Process @options
+          }
+          function Open-Game($options) {
+            $game = Spawn "$app/$launcher" $options
+            if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'Launch failed' }
+            Get-Content $log
+            if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {throw 'Failed to initialize'}
+          }
+          Unpack old.zip "$base/game"
+          Open-Game '--headless --quit-after 25'
+          $first = (Get-FileHash $save).Hash
+          $key = (Get-FileHash "$save.key").Hash
+          if (!(Test-Path "$save.bak")) { Copy-Item $save "$save.bak" }
+          $bak = (Get-FileHash "$save.bak").Hash
+          function Check-Profile {
+            if ((Get-FileHash $save).Hash -ne $first -or (Get-FileHash "$save.key").Hash -ne $key -or (Get-FileHash "$save.bak").Hash -ne $bak) { throw 'The profile, key or backup changed' }
+          }
+          $dll="$resources/Tower Defense.dll"
+          $original=(Get-FileHash "$app/$dll").Hash
+          foreach ($fail in @($true,$false)) {
+            $work="$base/game/.mh-update-$([guid]::NewGuid().ToString('N'))"
+            New-Item -ItemType Directory -Path $work | Out-Null
+            Copy-Item new.zip "$work/release.zip"
+            Unpack new.zip "$work/helper"
+            $target=(Get-FileHash "$work/helper/$folder/$dll").Hash
+            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjIiLCJXaW5kb3dzIjp7IlNpemUiOjc4NTQwNTc1LCJTaGEyNTYiOiI5MzQ0ODJjZTczZjJiYTFiOTMwZTAxZDI3Njg1YWQ3MjE4NTI2MDg1YWZmNWNhMWY2NmVkYTdmYjQ0MzM5NGRlIn0sIk1hY09TIjp7IlNpemUiOjEzMTQxMjIxMCwiU2hhMjU2IjoiYzY2NzA2YzYxOWJjMDI5ZWExMzAxNjYyMTJjMjNjZTE5MWRjNzYzZDc0MjBhN2E1MGU4ZDliM2FlMGUwODhiYSJ9fQ==","Signature":"/0CczRLY+8hCZ94wVWnx2/7ct/SiU16V7a8orVPkC7XJ/Azxzed3xtfN4skQqip5JBo+gCwNfuQEB13yuGBqZw=="}')
+            [IO.File]::WriteAllText("$work/original",$original)
+            $stub = 'while (!(Test-Path -LiteralPath $args[0])) {Start-Sleep -Milliseconds 100}'
+            Set-Content -LiteralPath "$work/wait.ps1" -Value $stub
+            $parent=Spawn pwsh @("-NoProfile","-File","$work/wait.ps1","$work/commit")
+            $helper=Spawn "$work/helper/$folder/$launcher" "--headless -- --hollow-install $($parent.Id) --verify-launch"
+            for ($i=0; $i -lt 500 -and !$helper.HasExited -and !(Test-Path "$work/ready"); $i++) { Start-Sleep -Milliseconds 200 }
+            if (!(Test-Path "$work/ready")) { Get-ChildItem -Force $work; Get-Content $log; throw 'Staging did not finish' }
+            Check-Profile
+            $expected=if ($fail) {'invalid-test-fingerprint'} else {$first}
+            [IO.File]::WriteAllText("$work/commit",$expected)
+            if (!$helper.WaitForExit(150000)) {throw 'Update helper did not exit'}
+            Start-Sleep -Seconds 5
+            Get-Content $log
+            if ($fail) {
+              if (!(Test-Path "$work/rolled-back") -or (Get-FileHash "$app/$dll").Hash -ne $original) {Get-ChildItem -Force $work; throw 'Rollback failed'}
+              'Rejected invalid restart and restored 0.1.1'
+            } else {
+              if (!(Test-Path "$work/started") -or !(Test-Path "$work/done") -or (Get-FileHash "$app/$dll").Hash -ne $target) {Get-ChildItem -Force $work; throw 'Replacement failed'}
+              if ((Get-FileHash "$work/previous/$folder/$dll").Hash -ne $original) {throw 'Missing previous version'}
+              '0.1.2 opened with original profile'
+            }
+            Check-Profile
+          }
+          Open-Game '--headless -- --smoke-test'
+          if (!(Select-String -Path $log -Pattern 'HOLLOW_SMOKE_OK' -Quiet)) { throw 'Game check failed' }
+          Open-Game '--headless --quit-after 20'
+          Check-Profile
+          'Save, key and backup still identical after restart'
