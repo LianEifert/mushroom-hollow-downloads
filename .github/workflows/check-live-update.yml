@@ -222,6 +222,24 @@ jobs:
             $flags='--windowed --resolution 1100x700 --audio-driver Dummy --max-fps 30'
             if (!$IsWindows) { $flags+=' --rendering-method gl_compatibility --rendering-driver opengl3' }
             $game=Spawn "$app/$launcher" $flags
+            # Intel hosted Macs abort in the virtual GPU on both clean releases.
+            # On those machines supply the same OpenGL test setting for the restart.
+            # Wait for the installer to finish all signature checks first.
+            if (!$IsWindows -and $stage -eq 'install' -and ((uname -m) -eq 'x86_64' -or $env:SOFTWARE_ONLY -eq 'true')) {
+              $gfx="[rendering]`nrenderer/rendering_method=`"gl_compatibility`"`nrenderer/rendering_method.macos=`"gl_compatibility`"`ngl_compatibility/driver=`"opengl3`"`ngl_compatibility/driver.macos=`"opengl3`"`n"
+              $timer=[Diagnostics.Stopwatch]::StartNew()
+              while (!$game.HasExited -and $timer.Elapsed.TotalSeconds -lt $limit) {
+                $stageDir=[IO.Directory]::GetDirectories("$base/game",'.mh-update-*') | Select-Object -First 1
+                if ($stageDir -and [IO.File]::Exists("$stageDir/ready")) {
+                  $settings="$stageDir/candidate/$folder/Contents/MacOS/override.cfg"
+                  if ([IO.File]::Exists($settings)) {throw 'Unexpected renderer configuration'}
+                  [IO.File]::WriteAllText($settings,$gfx)
+                  'SOFTWARE_TEST Set OpenGL for the hosted Mac restart only'
+                  break
+                }
+                Start-Sleep -Milliseconds 15
+              }
+            }
             $exited=$game.WaitForExit($limit*1000)
             Get-Content $env:HOLLOW_TEST_LOG
             if (!$exited -or $game.ExitCode -ne 0) {
@@ -257,11 +275,23 @@ jobs:
           $work=$work[0].FullName
           for ($i=0; $i -lt 480 -and !(Test-Path "$work/done") -and !(Test-Path "$work/rolled-back"); $i++) { Start-Sleep -Milliseconds 250 }
           if (!(Test-Path "$work/done") -or !(Test-Path "$work/started") -or (Get-Content "$work/started" -Raw) -ne '0.1.4') {
+            Check-Progress
+            if (Test-Path "$work/rolled-back") { 'SAVE_OK Prior installation restored, unchanged save, backup and key' }
             Get-ChildItem -Force $work
             Get-Content $log -Tail 24
             throw 'Automatic restart not confirmed'
           }
           Check-Progress
+          if (!$IsWindows) {
+            $driverFile="$app/Contents/MacOS/override.cfg"
+            if (Test-Path -LiteralPath $driverFile) {
+              if (!(Select-String -LiteralPath $driverFile -Quiet -SimpleMatch 'gl_compatibility')) { throw 'Unknown test configuration' }
+              Remove-Item -LiteralPath $driverFile
+              'SOFTWARE_TEST Removed temporary renderer setting from test copy'
+            }
+            codesign --verify --verbose "$app"
+            if ($LASTEXITCODE -ne 0) {throw 'Installed app validation failed'}
+          }
           if ((Get-FileHash "$work/previous/$folder/$resources/Tower Defense.dll").Hash -ne $original) {throw 'Prior app missing'}
           if ((Get-FileHash "$app/$resources/Tower Defense.dll").Hash -eq $original) {throw 'App unchanged'}
           $copies=@(Get-ChildItem "$data/BeforeUpdates" -File -Filter 'Hollow-0.1.3-*.mhs')
