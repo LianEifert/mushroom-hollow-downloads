@@ -1,0 +1,87 @@
+name: Test default startup on hosted Macs
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 9
+    steps:
+      - name: Verify both release downloads
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Get-VerifiedRelease($version, $file, $digest, $output) {
+            gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
+            if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
+          }
+          if ($IsWindows) {
+            Get-VerifiedRelease v0.1.3 'Mushroom-Hollow-Windows-x64-0.1.3.zip' '43cdbf9cda33ac904713490c5e5e1b6821b9e6af6c1834a86a09dea10179fa21' old.zip
+            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-Windows-x64-0.1.4.zip' '70228d3ce93a2e20dc856a73e64c3968134a5e682f4d98b5b8c0c09d1c236ab5' new.zip
+          } else {
+            Get-VerifiedRelease v0.1.3 'Mushroom-Hollow-macOS-Universal-0.1.3.zip' '9571ce962258b84318fde7d6e0bc3c91fcd517b3195283bf3604ce049a816777' old.zip
+            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-macOS-Universal-0.1.4.zip' 'ab36a0b24167735aeff0dd167b481acfdf7c29b43ab54f754025c85383661ce0' new.zip
+          }
+      - name: Compare default startup to native OpenGL on clean releases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
+          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
+          $resources = if ($IsWindows) {'data_Tower Defense_windows_x86_64'} else {
+            $arch = if ((uname -m) -eq 'arm64') {'arm64'} else {'x86_64'}
+            "Contents/Resources/data_Tower Defense_macos_$arch"
+          }
+          $base=(Get-Location).Path
+          $app = "$base/game/$folder"
+          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $log = "$data/logs/godot.log"
+          $save = "$data/hollow.mhs"
+          function Unpack($archive, $to) {
+            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
+            else {
+              ditto -x -k $archive $to
+              if ($LASTEXITCODE) {throw 'ditto failed'}
+              codesign --verify --verbose "$to/$folder"
+              if ($LASTEXITCODE) {throw 'App signature failed'}
+            }
+          }
+          function Spawn($exe, $flags) {
+            $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            Start-Process @options
+          }
+          function Open-Game($options) {
+            $game = Spawn "$app/$launcher" $options
+            if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'Launch failed' }
+            Get-Content $log
+            if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {throw 'Failed to initialize'}
+          }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          uname -m
+          system_profiler SPDisplaysDataType | Select-String -Pattern 'Chipset Model|Metal Support|Metal Family'
+          foreach($version in @('old','new')) {
+            Unpack "$version.zip" "$base/$version"
+            $app="$base/$version/$folder"
+            foreach ($driver in @('default','native')) {
+              $flags='--verbose --quit-after 25 --log-file ' + "$base/$version-$driver.log"
+              if($driver -eq 'native') { $flags += ' --rendering-method gl_compatibility --rendering-driver opengl3' }
+              Write-Output "Launch $version $driver"
+              $p=Start-Process -FilePath "$app/$launcher" -ArgumentList $flags -WorkingDirectory $app -PassThru -RedirectStandardOutput "$base/$version-$driver.out" -RedirectStandardError "$base/$version-$driver.err"
+              if (!$p.WaitForExit(45000)) { $p.Kill(); $p.WaitForExit(); Write-Output 'Timeout' }
+              Write-Output "Result $version $driver $($p.ExitCode)"
+              Get-Content "$base/$version-$driver.out","$base/$version-$driver.err" -Tail 24 | Select-String 'Metal|Vulkan|GL |ERROR|device|display|Device|GPU|failure|failed|audio|support|exception|error|WARNING'
+              if ($driver -eq 'native' -and $p.ExitCode) {throw 'Software launch failed'}
+            }
+          }
+          Get-ChildItem "$HOME/Library/Logs/DiagnosticReports/" -Filter 'Mushroom Hollow*.ips' -ErrorAction SilentlyContinue | ForEach-Object {
+            $detail=(Get-Content $_.FullName -Raw).Split("`n",2)[1] | ConvertFrom-Json -AsHashtable
+            $detail.exception.type
+            $detail.termination.reason
+            ($detail.threads|Where-Object triggered).frames | Select-Object -First 10 -ExpandProperty symbol -ErrorAction SilentlyContinue
+          }
