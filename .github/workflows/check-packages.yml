@@ -1,7 +1,7 @@
 name: Check playtest packages
 on: workflow_dispatch
 permissions:
-  contents: write # Needed only to access these draft release assets.
+  contents: read
 jobs:
   verify:
     strategy:
