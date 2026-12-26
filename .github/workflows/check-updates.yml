@@ -1,5 +1,13 @@
 name: Verify desktop updates
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: Select the standard test set or an alternative Apple silicon runner
+        type: choice
+        required: true
+        default: standard
+        options: [standard, apple15]
 permissions:
   contents: read
 jobs:
@@ -7,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26, macos-15-intel]
+        os: ${{ fromJSON(inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-26", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 9
     steps:
