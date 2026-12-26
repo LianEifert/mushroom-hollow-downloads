@@ -41,7 +41,7 @@ jobs:
           }
       - name: Play, update and check progress
         env:
-          TEST_RUNNERS: ${'${{ inputs.runners }}'}
+          TEST_RUNNERS: ${{ inputs.runners }}
           TEST_PHASE: ${{ inputs.phase }}
         shell: pwsh
         run: |
