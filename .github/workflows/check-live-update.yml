@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: standard
-        options: [standard, windows, macs, intel, apple15, apple26]
+        options: [standard, windows, macs, intel, intel26, apple15, apple26]
       phase:
         type: choice
         description: Exercise the current client or install the live update
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'macs' && '["macos-15", "macos-15-intel"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'macs' && '["macos-15", "macos-15-intel"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -41,6 +41,7 @@ jobs:
           }
       - name: Play, update and check progress
         env:
+          TEST_RUNNERS: ${'${{ inputs.runners }}'}
           TEST_PHASE: ${{ inputs.phase }}
         shell: pwsh
         run: |
@@ -225,7 +226,7 @@ jobs:
             # Intel hosted Macs abort in the virtual GPU on both clean releases.
             # On those machines supply the same OpenGL test setting for the restart.
             # Wait for the installer to finish all signature checks first.
-            if (!$IsWindows -and $stage -eq 'install' -and ((uname -m) -eq 'x86_64' -or $env:SOFTWARE_ONLY -eq 'true')) {
+            if (!$IsWindows -and $stage -eq 'install' -and ((uname -m) -eq 'x86_64' -and $env:TEST_RUNNERS -ne 'intel26')) {
               $gfx="[rendering]`nrenderer/rendering_method=`"gl_compatibility`"`nrenderer/rendering_method.macos=`"gl_compatibility`"`ngl_compatibility/driver=`"opengl3`"`ngl_compatibility/driver.macos=`"opengl3`"`n"
               $timer=[Diagnostics.Stopwatch]::StartNew()
               while (!$game.HasExited -and $timer.Elapsed.TotalSeconds -lt $limit) {
