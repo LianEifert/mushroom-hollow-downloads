@@ -1,7 +1,7 @@
 name: Verify desktop updates
 on: workflow_dispatch
 permissions:
-  contents: write # Required to download a draft release
+  contents: read
 jobs:
   upgrade:
     strategy:
