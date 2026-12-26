@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: standard
-        options: [standard, apple15, apple26]
+        options: [standard, windows, macs, intel, apple15, apple26]
       phase:
         type: choice
         description: Exercise the current client or install the live update
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'macs' && '["macos-15", "macos-15-intel"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -268,7 +268,19 @@ jobs:
           if ($copies.Count -ne 1 -or $copies[0].Length -eq 0) {throw 'Missing recovery copy'}
           'LIVE_INSTALL_OK 0.1.4 launched, retained previous app and created a local recovery copy'
           Start-Sleep -Seconds 4
-          if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {Get-Content $log -Tail 20; throw 'Game error on restart'}
+          $boot=Get-Content -LiteralPath $log -Raw
+          $errorsFound=@(Get-Content -LiteralPath $log | Where-Object {$_ -match 'ERROR:|Profile write failed'})
+          # On hosted Windows there is no physical audio device. The normal restart
+          # falls back to dummy audio. Require this exact signature and successful startup.
+          if ($IsWindows -and $boot.Contains('drivers/wasapi/audio_driver_wasapi.cpp') -and
+              $boot.Contains('All audio drivers failed, falling back to the dummy driver.')) {
+            $errorsFound=@($errorsFound | Where-Object {$_ -notin @(
+              'ERROR: Condition "hr != ((HRESULT)0x00000000)" is true. Returning: ERR_CANT_OPEN',
+              'ERROR: WASAPI: init_output_device error.'
+            )})
+            'Hosted Windows has no audio endpoint. Confirmed dummy driver fallback.'
+          }
+          if ($errorsFound.Count) { Get-Content $log -Tail 30; throw 'Game error on restart' }
           # Close only the new game launched in this disposable runner. The second
           # check uses a copy, keeping the installed game free of the UI test driver.
           $running=@(Get-Process -Name 'Mushroom Hollow' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Resolve-Path "$app/$launcher").Path })
