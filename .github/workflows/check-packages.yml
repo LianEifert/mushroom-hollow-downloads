@@ -1,0 +1,68 @@
+name: Check playtest packages
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 7
+    steps:
+      - name: Fetch and verify the release archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-ca0bf0b.zip' } else { 'Mushroom-Hollow-macOS-Universal-ca0bf0b.zip' }
+          $hash = if ($IsWindows) { '881af1201d46f9e8847aa219db583ffd1bff35d2e03ba284d3c34a569b9cf5e6' } else { '16a49be47b7ea6e56362dcdd809e21ce799408c93a3ddab59c7a806dbeaeb8d0' }
+          gh release download v0.1.1 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
+          if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
+      - name: Launch Windows and check a profile across two sessions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive package.zip
+          $app = (Resolve-Path 'package/Mushroom Hollow').Path
+          $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
+          $save = "$data/hollow.mhs"
+          $log = "$data/logs/godot.log"
+          function Invoke-Playtest ([string[]]$Flags) {
+            $p = Start-Process -FilePath "$app/Mushroom Hollow.exe" -WindowStyle Hidden -WorkingDirectory $app -ArgumentList $Flags -PassThru
+            if (!$p.WaitForExit(60000)) { throw 'Game timed out' }
+            Get-Content $log
+            if ($p.ExitCode -or (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log)) { throw 'Launch failed' }
+          }
+          Invoke-Playtest @('--headless','--','--smoke-test')
+          if (!(Select-String -Path $log -Pattern 'HOLLOW_SMOKE_OK' -Quiet) -or (Test-Path $save)) { throw 'Smoke test failed' }
+          Invoke-Playtest @('--headless','--quit-after','20')
+          if (!(Test-Path $save)) { throw 'Save missing' }
+          $key = (Get-FileHash "$save.key").Hash
+          Invoke-Playtest @('--headless','--quit-after','20')
+          if (!(Test-Path $save) -or (Get-FileHash "$save.key").Hash -ne $key) { throw 'Restart lost profile' }
+      - name: Launch macOS and check a profile across two sessions
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ditto -x -k package.zip package
+          app="package/Mushroom Hollow.app"
+          exe="$app/Contents/MacOS/Mushroom Hollow"
+          test -x "$exe"
+          file "$exe"
+          uname -m
+          codesign --verify --verbose "$app"
+          save="$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow/hollow.mhs"
+          "$exe" --headless -- --smoke-test 2>&1 | tee smoke.log
+          grep -q 'HOLLOW_SMOKE_OK' smoke.log
+          test ! -f "$save"
+          "$exe" --headless --quit-after 20 2>&1 | tee launch.log
+          test -s "$save"
+          test -s "$save.key"
+          cp "$save.key" "$RUNNER_TEMP/check.key"
+          "$exe" --headless --quit-after 20 2>&1 | tee restart.log
+          test -s "$save"
+          cmp "$save.key" "$RUNNER_TEMP/check.key"
+          if grep -E 'ERROR:|Profile write failed' smoke.log launch.log restart.log; then exit 1; fi
