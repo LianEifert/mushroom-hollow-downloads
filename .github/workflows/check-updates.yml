@@ -9,7 +9,7 @@ on:
         default: standard
         options: [standard, apple15]
 permissions:
-  contents: write
+  contents: read
 jobs:
   upgrade:
     strategy:
