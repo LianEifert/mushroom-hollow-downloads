@@ -9,7 +9,7 @@ on:
         default: standard
         options: [standard, apple15]
 permissions:
-  contents: read
+  contents: write
 jobs:
   upgrade:
     strategy:
@@ -29,13 +29,13 @@ jobs:
             if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
           }
           if ($IsWindows) {
-            Get-VerifiedRelease v0.1.3 'Mushroom-Hollow-Windows-x64-0.1.3.zip' '43cdbf9cda33ac904713490c5e5e1b6821b9e6af6c1834a86a09dea10179fa21' old.zip
-            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-Windows-x64-0.1.4.zip' '70228d3ce93a2e20dc856a73e64c3968134a5e682f4d98b5b8c0c09d1c236ab5' new.zip
+            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-Windows-x64-0.1.4.zip' '70228d3ce93a2e20dc856a73e64c3968134a5e682f4d98b5b8c0c09d1c236ab5' old.zip
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' new.zip
           } else {
-            Get-VerifiedRelease v0.1.3 'Mushroom-Hollow-macOS-Universal-0.1.3.zip' '9571ce962258b84318fde7d6e0bc3c91fcd517b3195283bf3604ce049a816777' old.zip
-            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-macOS-Universal-0.1.4.zip' 'ab36a0b24167735aeff0dd167b481acfdf7c29b43ab54f754025c85383661ce0' new.zip
+            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-macOS-Universal-0.1.4.zip' 'ab36a0b24167735aeff0dd167b481acfdf7c29b43ab54f754025c85383661ce0' old.zip
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' new.zip
           }
-      - name: Probe automatic rollback and upgrade a real 0.1.3 profile
+      - name: Probe automatic rollback and upgrade a real 0.1.4 profile
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -88,7 +88,7 @@ jobs:
             Copy-Item new.zip "$work/release.zip"
             Unpack new.zip "$work/helper"
             $target=(Get-FileHash "$work/helper/$folder/$dll").Hash
-            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjQiLCJXaW5kb3dzIjp7IlNpemUiOjc4NTQwNTY5LCJTaGEyNTYiOiI3MDIyOGQzY2U5M2EyZTIwZGM4NTZhNzNlNjRjMzk2ODEzNGE1ZTY4MmY0ZDk4YjViOGMwYzA5ZDFjMjM2YWI1In0sIk1hY09TIjp7IlNpemUiOjEzMTQxMjIyNiwiU2hhMjU2IjoiYWIzNmEwYjI0MTY3NzM1YWVmZjBkZDE2N2I0ODFhY2ZkZjdjMjliNDNhYjU0Zjc1NDAyNWM4NTM4MzY2MWNlMCJ9fQ==","Signature":"9ioftSNY3BnJSPW+XaWL0hMSVBqDLee5phfhNXqY+ZCXUFNYlRTGJx38L6eSwcH4HZKUuQmuCnqG1c4HGx7TRg=="}')
+            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjUiLCJXaW5kb3dzIjp7IlNpemUiOjc4NTY4Mjk0LCJTaGEyNTYiOiI1MTA2MDA5ZWM5MmQyNDEyZjZkNTljZWQ0YjNhZWFiODYwNTI4ZTNhMzdmOTdhOThlZDcyNGEwYTRiNjMyZDVlIn0sIk1hY09TIjp7IlNpemUiOjEzMTQ2NTQ5OSwiU2hhMjU2IjoiNzJmNWM5ZTM1MGFkYzAyZjc0ZDMzMzM3MDM2NTQ0ZjY4MTk0N2ZmOTAyMGE0OWU0MTdmNjZmMTBhMTE0MWEwNyJ9fQ==","Signature":"5GDqK8BQqVG3mAWH8OthyDT0MS9Mz1SjF3Ed8mCOa/ggvrkx7AN+Q7/4vNIRJmHpQ0ByQlLzAKEZGope8KVM6g=="}')
             [IO.File]::WriteAllText("$work/original",$original)
             $stub = 'while (!(Test-Path -LiteralPath $args[0])) {Start-Sleep -Milliseconds 100}'
             Set-Content -LiteralPath "$work/wait.ps1" -Value $stub
@@ -104,11 +104,11 @@ jobs:
             Get-Content $log
             if ($fail) {
               if (!(Test-Path "$work/rolled-back") -or (Get-FileHash "$app/$dll").Hash -ne $original) {Get-ChildItem -Force $work; Get-ChildItem -Force $app; Get-ChildItem -Force "$work/previous"; throw 'Rollback failed'}
-              'Rejected invalid restart and restored 0.1.3'
+              'Rejected invalid restart and restored 0.1.4'
             } else {
               if (!(Test-Path "$work/started") -or !(Test-Path "$work/done") -or (Get-FileHash "$app/$dll").Hash -ne $target) {Get-ChildItem -Force $work; throw 'Replacement failed'}
               if ((Get-FileHash "$work/previous/$folder/$dll").Hash -ne $original) {throw 'Missing previous version'}
-              '0.1.4 opened with original profile'
+              '0.1.5 opened with original profile'
             }
             Check-Profile
           }
