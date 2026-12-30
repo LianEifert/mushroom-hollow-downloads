@@ -12,9 +12,12 @@ on:
         options: [standard, apple27, windows, intel, intel26, apple15, apple26]
         default: standard
 permissions:
-  contents: read
+  contents: write
 jobs:
   verify:
+    if: github.repository == 'LianEifert/mushroom-hollow-downloads'
+    env:
+      PUBLIC_PROVIDERS: 'google,discord'
     strategy:
       fail-fast: false
       matrix:
@@ -27,9 +30,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.6.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' }
-          $hash = if ($IsWindows) { '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' } else { '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' }
-          gh release download v0.1.6 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
+          $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.7.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' }
+          $hash = if ($IsWindows) { '030456e3ce6adfca3ff6cf792ddddb9e0dbd5dbe0320a5c29ba300480147f10b' } else { 'c2f9d7d16a46e7d3b0765afb6a0e2f8ce4e32b7ba02f33c734dbffdaeb6e3d43' }
+          gh release download v0.1.7 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
           if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
       - name: Check a fresh install, device signing, online menu and restart
         shell: pwsh
@@ -54,14 +57,14 @@ jobs:
           $cache = "$data/online.mhs"
           $device = "$data/hollow.mhs.cloud"
           $log = "$data/logs/godot.log"
-          if (Test-Path $data) { throw 'Only run on disposable clean runners' }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $data)) { throw 'Only run on disposable clean runners' }
           function Invoke-Playtest ($flags, $marker) {
             if ($IsMacOS) { $flags = '--verbose ' + $flags }
             $options = @{FilePath=$launcher; WorkingDirectory=$app; ArgumentList=$flags; PassThru=$true}
             if ($IsWindows) { $options.WindowStyle='Hidden' }
             $p = Start-Process @options
             if (!$p.WaitForExit(90000)) { throw 'Game timed out' }
-            Get-Content $log | Select-String '^HOLLOW_|^EXIT_|^Vulkan|^OpenGL|^Direct3D|^Metal|^ERROR:|^WARNING:'
+            Get-Content $log | Select-String '^HOLLOW_|^PROVIDERS_OK|^EXIT_|^Vulkan|^OpenGL|^Direct3D|^Metal|^ERROR:|^WARNING:'
             Get-Content $log | ForEach-Object {
               if ($_ -match 'Leaked instance:\s*([a-zA-Z_0-9]+)') { "Exit object type $($Matches[1])" }
             }
@@ -83,7 +86,7 @@ jobs:
           @'
           extends Node
 
-          # Autoload for disposable 0.1.6 release checks. Never submit a form, send
+          # Autoload for disposable 0.1.7 release checks. Never submit a form, send
           # a message, start a guest, or touch an existing online device login.
           func visible_controls(type):
               var result = []
@@ -137,9 +140,38 @@ jobs:
               action.pressed.emit()
               for i in range(150):
                   await get_tree().create_timer(0.1).timeout
-                  if label(heading):
-                      return public_only()
+                  if label(heading) or button(heading) != null:
+                      return true
               return false
+
+          func expected_providers():
+              var expected = OS.get_environment("PUBLIC_PROVIDERS").split(",", false)
+              if expected.size() == 0 or not visible_controls("LineEdit").is_empty():
+                  return false
+              for name_text in ["Google", "Discord", "Facebook", "Microsoft", "GitHub", "Apple"]:
+                  var choice = button(name_text)
+                  if name_text.to_lower() in expected:
+                      if choice == null or choice.disabled:
+                          return false
+                  elif choice != null or label(name_text):
+                      return false
+              return true
+
+          func methods(title):
+              if not await visit(title, "Continue with…") or not label(title):
+                  return false
+              var email = button("Email and password")
+              if email == null or email.disabled or button("Back") == null or not visible_controls("LineEdit").is_empty():
+                  return false
+              for provider in ["Google", "Discord", "Facebook", "Microsoft", "GitHub", "Apple"]:
+                  if button(provider) != null:
+                      return false
+              if not await visit("Continue with…", "Continue with…") or not expected_providers():
+                  return false
+              if button("Email and password") or button("Sign in") or button("Sign up") or button("Continue without an account"):
+                  return false
+              print("PROVIDERS_OK ", title, " ", OS.get_environment("PUBLIC_PROVIDERS"))
+              return await visit("Back", "Email and password") and label(title)
 
           func stop_check(reason):
               print("HOLLOW_WELCOME_FAIL ", reason)
@@ -147,11 +179,11 @@ jobs:
 
           func _ready():
               var hosted = OS.get_environment("GITHUB_ACTIONS") == "true" and OS.get_environment("RUNNER_ENVIRONMENT") == "github-hosted"
-              if not hosted and not OS.get_user_data_dir().get_file().begins_with("HollowWelcome016-"):
+              if not hosted and not OS.get_user_data_dir().get_file().begins_with("HollowWelcome017-"):
                   return stop_check("requires an isolated profile")
               if FileAccess.file_exists("user://hollow.mhs.cloud"):
                   return stop_check("device already connected")
-              if ProjectSettings.get_setting("application/config/version", "") != "0.1.6":
+              if ProjectSettings.get_setting("application/config/version", "") != "0.1.7":
                   return stop_check("wrong release")
               await get_tree().create_timer(1.2).timeout
               if not welcome():
@@ -166,19 +198,19 @@ jobs:
                   await get_tree().process_frame
                   if not welcome():
                       return stop_check("navigation escaped welcome")
-              if not await visit("Sign in", "Sign in with email") or not form("Sign in with email", "Sign in", 2):
+              if not await methods("Sign in") or not await visit("Email and password", "Sign in with email") or not form("Sign in with email", "Sign in", 2):
                   return stop_check("email sign-in")
               if not await visit("Forgot password?", "Reset password") or not form("Reset password", "Send code", 1):
                   return stop_check("password recovery")
-              if not await visit("Back", "Sign in with email") or not await visit("Back", "Play online") or not welcome():
+              if not await visit("Back", "Sign in with email") or not await visit("Back", "Email and password") or not await visit("Back", "Play online") or not welcome():
                   return stop_check("return from recovery")
-              if not await visit("Sign up", "Create account") or not form("Create account", "Create account", 3):
+              if not await methods("Sign up") or not await visit("Email and password", "Create account") or not form("Create account", "Create account", 3):
                   return stop_check("email registration")
-              if not await visit("Back", "Play online") or not welcome():
+              if not await visit("Back", "Email and password") or not await visit("Back", "Play online") or not welcome():
                   return stop_check("return from registration")
               if FileAccess.file_exists("user://hollow.mhs.cloud"):
                   return stop_check("unexpected account connection")
-              print("HOLLOW_WELCOME_OK 0.1.6 online gate, public email login, recovery and registration")
+              print("HOLLOW_WELCOME_OK 0.1.7 online gate, public provider lists, email login, recovery and registration")
               if OS.get_environment("HOLLOW_EXIT") == "close":
                   print("EXIT_NORMAL")
                   get_tree().root.close_requested.emit()
@@ -195,7 +227,7 @@ jobs:
           }
           foreach ($attempt in 1..2) {
             $env:HOLLOW_EXIT = if ($attempt -eq 1) {"direct"} else {"close"}
-            Invoke-Playtest $flags 'HOLLOW_WELCOME_OK 0.1.6'
+            Invoke-Playtest $flags 'HOLLOW_WELCOME_OK 0.1.7'
             if ((Test-Path $device) -or (Test-Path "$data/hollow.mhs")) { throw 'Unexpected login or offline save' }
             if ((Get-FileHash "$cache.key").Hash -ne $key -or (Get-FileHash $cache).Hash -ne $first) { throw 'Idle cache changed' }
             $signing = (Get-FileHash "$device.signing").Hash
@@ -208,7 +240,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (!$IsMacOS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Only for clean hosted Mac runners'}
-          $test = ([IO.Directory]::CreateTempSubdirectory('HollowGuest016-')).FullName
+          $test = ([IO.Directory]::CreateTempSubdirectory('HollowGuest017-')).FullName
           $name = Split-Path -Leaf $test
           $userDir = "$HOME/Library/Application Support/$name"
           if (Test-Path -LiteralPath $userDir) {throw 'Existing profile'}
@@ -356,6 +388,34 @@ jobs:
               mark("RESUMED_ARCHER_100")
               await erase()
 
+          func expected_providers():
+              var expected = OS.get_environment("PUBLIC_PROVIDERS").split(",", false)
+              if expected.size() == 0 or not visible_controls("LineEdit").is_empty():
+                  return false
+              for name_text in ["Google", "Discord", "Facebook", "Microsoft", "GitHub", "Apple"]:
+                  var choice = button(name_text)
+                  if name_text.to_lower() in expected:
+                      if choice == null or choice.disabled:
+                          return false
+                  elif choice != null or label(name_text):
+                      return false
+              return true
+
+          func check_guest_methods():
+              if not click("Link a sign-in") or not await wait_for("Link an account…", 20):
+                  return false
+              if not label("Manage sign-ins") or button("Add email login") == null:
+                  return false
+              if not click("Link an account…"):
+                  return false
+              await get_tree().process_frame
+              if not expected_providers() or not click("Back") or not await wait_for("Add email login"):
+                  return false
+              if not click("Back") or not await wait_for("Link a sign-in") or not label("Guest"):
+                  return false
+              mark("LINK_OPTIONS_MATCH")
+              return true
+
           func erase():
               if not same_guest() or not await wait_for("Menu", 20):
                   return fail("missing fresh guest")
@@ -364,6 +424,8 @@ jobs:
               if not await wait_for("Link a sign-in", 20) or not label("Guest") or not label("Your progress is synced.") or button("Manage sign-ins"):
                   return fail("expected unlinked synced guest")
               mark("SYNCED_UNLINKED_GUEST")
+              if OS.get_environment("HOLLOW_GUEST_STAGE") == "inspect" and not await check_guest_methods():
+                  return fail("guest linking options")
               for title in ["Cloud saves","Manage save","Delete cloud profile"]:
                   if not await wait_for(title) or not click(title):
                       return fail("delete navigation")
@@ -386,7 +448,7 @@ jobs:
               var isolated = OS.get_environment("HOLLOW_GUEST_LAB")
               if OS.get_environment("GITHUB_ACTIONS") != "true" or OS.get_environment("RUNNER_ENVIRONMENT") != "github-hosted":
                   return fail("requires hosted runner")
-              if not isolated.begins_with("HollowGuest016-") or OS.get_user_data_dir().get_file() != isolated or ProjectSettings.get_setting("application/config/version", "") != "0.1.6":
+              if not isolated.begins_with("HollowGuest017-") or OS.get_user_data_dir().get_file() != isolated or ProjectSettings.get_setting("application/config/version", "") != "0.1.7":
                   return fail("isolation")
               await get_tree().create_timer(1.0).timeout
               match OS.get_environment("HOLLOW_GUEST_STAGE"):

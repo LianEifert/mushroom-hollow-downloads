@@ -7,19 +7,20 @@ on:
         type: choice
         required: true
         default: standard
-        options: [standard, apple27, apple15, apple26, windows, intel]
+        options: [standard, intel26, apple27, apple15, apple26, windows, intel]
 permissions:
-  contents: read
+  contents: write
 jobs:
   upgrade:
+    if: github.repository == 'LianEifert/mushroom-hollow-downloads'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.runners == 'apple27' && '["xcode-27"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'apple27' && '["xcode-27"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 9
     steps:
-      - name: Verify both release downloads
+      - name: Verify the candidate and both previous releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -29,13 +30,15 @@ jobs:
             if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
           }
           if ($IsWindows) {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' old.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' new.zip
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' '030456e3ce6adfca3ff6cf792ddddb9e0dbd5dbe0320a5c29ba300480147f10b' new.zip
           } else {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' old.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' new.zip
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' old.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' 'c2f9d7d16a46e7d3b0765afb6a0e2f8ce4e32b7ba02f33c734dbffdaeb6e3d43' new.zip
           }
-      - name: Probe automatic rollback and upgrade a real 0.1.5 profile
+      - name: Probe automatic rollback and upgrade a 0.1.6 install alongside a 0.1.5 save
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -49,7 +52,11 @@ jobs:
           $app = "$base/game/$folder"
           $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
           $log = "$data/logs/godot.log"
-          $save = "$data/hollow.mhs"
+          $save = "$data/online.mhs"
+          $offline = "$data/hollow.mhs"
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path -LiteralPath $data)) {
+            throw 'A fresh hosted runner profile is required'
+          }
           function Unpack($archive, $to) {
             if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
             else {
@@ -70,13 +77,28 @@ jobs:
             Get-Content $log
             if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {throw 'Failed to initialize'}
           }
+          Unpack offline.zip "$base/offline"
+          $app="$base/offline/$folder"
+          Open-Game '--headless --quit-after 30'
+          if (!(Test-Path "$offline.bak")) { Copy-Item $offline "$offline.bak" }
+          $protected = @{}
+          foreach ($file in @($offline, "$offline.key", "$offline.bak")) {
+            $protected[$file] = (Get-FileHash -LiteralPath $file).Hash
+          }
+          if ((Test-Path $save) -or (Test-Path "$offline.cloud")) {throw 'Unexpected online profile'}
           Unpack old.zip "$base/game"
+          $app="$base/game/$folder"
           Open-Game '--headless --quit-after 25'
           $first = (Get-FileHash $save).Hash
           $key = (Get-FileHash "$save.key").Hash
           if (!(Test-Path "$save.bak")) { Copy-Item $save "$save.bak" }
           $bak = (Get-FileHash "$save.bak").Hash
+          if ($key -eq $protected["$offline.key"] -or $first -eq $protected[$offline]) {throw 'Offline and online cache overlap'}
           function Check-Profile {
+            foreach ($file in $protected.Keys) {
+              if ((Get-FileHash -LiteralPath $file).Hash -ne $protected[$file]) { throw 'The offline save, key or backup changed' }
+            }
+            if (Test-Path "$offline.cloud") {throw 'Unexpected automatic login'}
             if ((Get-FileHash $save).Hash -ne $first -or (Get-FileHash "$save.key").Hash -ne $key -or (Get-FileHash "$save.bak").Hash -ne $bak) { throw 'The profile, key or backup changed' }
           }
           $dll="$resources/Tower Defense.dll"
@@ -88,7 +110,7 @@ jobs:
             Copy-Item new.zip "$work/release.zip"
             Unpack new.zip "$work/helper"
             $target=(Get-FileHash "$work/helper/$folder/$dll").Hash
-            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjYiLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYxMTcwLCJTaGEyNTYiOiI1NjIxYWZmY2Y4ZjUyZGFjOGRlMGRhYmQzNzBlOTE5Mjc1OWYxMGIwMWVkNzdkMWVlZmZkOTRiZmQwYjJiMzYxIn0sIk1hY09TIjp7IlNpemUiOjEzMTY0NzkzMCwiU2hhMjU2IjoiNmFhNmM5NWUzY2M4NjhjNTEwYTUwOWZmNjdiOGY2YzJhZjVkN2U3YmFlYmFiZmYyNzRlMWZkMzI2NTQzZTVhNCJ9fQ==","Signature":"uHpsXg45woScas7SzegDlwDXIz1ccnbqKFAKSD9tOpZT72beFartF2edJNJTQI7CH+KuDG/For5pHO2fpbP3AQ=="}')
+            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjciLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYxODA5LCJTaGEyNTYiOiIwMzA0NTZlM2NlNmFkZmNhM2ZmNmNmNzkyZGRkZGI5ZTBkYmQ1ZGJlMDMyMGE1YzI5YmEzMDA0ODAxNDdmMTBiIn0sIk1hY09TIjp7IlNpemUiOjEzMTY0OTI5OSwiU2hhMjU2IjoiYzJmOWQ3ZDE2YTQ2ZTdkM2IwNzY1YWZiNmEwZTJmOGNlNGUzMmI3YmEwMmYzM2M3MzRkYmZmZGFlYjZlM2Q0MyJ9fQ==","Signature":"d+WAqjwzLefL3N1QaiynEHgpQmliQzDL+vLGt7N9OKcRg5KLdmqxzfebY3OYgy2cJEW68NvfxOeZUPoDtp/atA=="}')
             [IO.File]::WriteAllText("$work/original",$original)
             $stub = 'while (!(Test-Path -LiteralPath $args[0])) {Start-Sleep -Milliseconds 100}'
             Set-Content -LiteralPath "$work/wait.ps1" -Value $stub
@@ -104,11 +126,11 @@ jobs:
             Get-Content $log
             if ($fail) {
               if (!(Test-Path "$work/rolled-back") -or (Get-FileHash "$app/$dll").Hash -ne $original) {Get-ChildItem -Force $work; Get-ChildItem -Force $app; Get-ChildItem -Force "$work/previous"; throw 'Rollback failed'}
-              'Rejected invalid restart and restored 0.1.5'
+              'Rejected invalid restart and restored 0.1.6'
             } else {
               if (!(Test-Path "$work/started") -or !(Test-Path "$work/done") -or (Get-FileHash "$app/$dll").Hash -ne $target) {Get-ChildItem -Force $work; throw 'Replacement failed'}
               if ((Get-FileHash "$work/previous/$folder/$dll").Hash -ne $original) {throw 'Missing previous version'}
-              '0.1.6 opened with original profile'
+              '0.1.7 opened with the original profile'
             }
             Check-Profile
           }
@@ -117,7 +139,4 @@ jobs:
           Open-Game '--headless --quit-after 20'
           Check-Profile
           'Save, key and backup still identical after restart'
-          $cache = "$data/online.mhs"
-          if (!(Test-Path $cache) -or !(Test-Path "$cache.key")) {throw 'Separate online cache missing'}
-          if (Test-Path "$save.cloud") {throw 'A login should require a player choice'}
-          'Online cache present. Offline and online campaigns remain separate.'
+          '0.1.6 kept the online cache and offline campaign separate through the upgrade to 0.1.7.'
