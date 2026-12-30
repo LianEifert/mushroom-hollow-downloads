@@ -1,0 +1,1272 @@
+name: Check 0.1.7 in sequence on a single hosted Mac
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        type: choice
+        description: Choose one standard Apple silicon runner
+        required: true
+        options: [apple26, apple15, apple27]
+        default: apple26
+permissions:
+  contents: write
+jobs:
+  preflight:
+    if: github.repository == 'LianEifert/mushroom-hollow-downloads'
+    runs-on: ${{ inputs.runners == 'apple15' && 'macos-15' || inputs.runners == 'apple27' && 'xcode-27' || 'macos-26' }}
+    timeout-minutes: 35
+    env:
+      PUBLIC_PROVIDERS: 'google,discord'
+    steps:
+      - name: Require an empty Apple silicon test machine
+        shell: pwsh
+        run: |
+          if (!$IsMacOS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (uname -m) -ne 'arm64') { throw 'Require a hosted Apple silicon Mac' }
+          if (Test-Path -LiteralPath "$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow") { throw 'Unexpected game data' }
+          foreach ($stage in 'packages','updates','carryover','live-update') { New-Item -Path $stage -ItemType Directory -ErrorAction Stop | Out-Null }
+      - name: Fetch and verify the release archive
+        working-directory: packages
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.7.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' }
+          $hash = if ($IsWindows) { 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' } else { 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' }
+          gh release download v0.1.7 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
+          if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
+      - name: Check a fresh install, device signing, online menu and restart
+        working-directory: packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($IsWindows) {
+            Expand-Archive package.zip
+            $app = (Resolve-Path 'package/Mushroom Hollow').Path
+            $launcher = "$app/Mushroom Hollow.exe"
+            $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
+          } else {
+            ditto -x -k package.zip package
+            if ($LASTEXITCODE) { throw 'Failed to unpack' }
+            $app = (Resolve-Path 'package/Mushroom Hollow.app').Path
+            $launcher = "$app/Contents/MacOS/Mushroom Hollow"
+            $data = "$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"
+            uname -m
+            file $launcher
+            codesign --verify --verbose $app
+            if ($LASTEXITCODE) { throw 'App signature failed' }
+          }
+          $cache = "$data/online.mhs"
+          $device = "$data/hollow.mhs.cloud"
+          $log = "$data/logs/godot.log"
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $data)) { throw 'Only run on disposable clean runners' }
+          function Invoke-Playtest ($flags, $marker) {
+            if ($IsMacOS) { $flags = '--verbose ' + $flags }
+            $options = @{FilePath=$launcher; WorkingDirectory=$app; ArgumentList=$flags; PassThru=$true}
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            $p = Start-Process @options
+            if (!$p.WaitForExit(90000)) { throw 'Game timed out' }
+            Get-Content $log | Select-String '^HOLLOW_|^PROVIDERS_OK|^EXIT_|^Vulkan|^OpenGL|^Direct3D|^Metal|^ERROR:|^WARNING:'
+            Get-Content $log | ForEach-Object {
+              if ($_ -match 'Leaked instance:\s*([a-zA-Z_0-9]+)') { "Exit object type $($Matches[1])" }
+            }
+            if ($p.ExitCode -or (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log)) { throw 'Launch failed' }
+            if ($marker -and !(Select-String -Path $log -Pattern $marker -Quiet)) {throw "Missing $marker"}
+          }
+          # No parent PID. Only take the helper exit path, before any UI or profile.
+          Invoke-Playtest '--headless -- --hollow-install' ''
+          if ((Test-Path $cache) -or (Select-String -Path $log -Pattern 'leaked|Leaked instance:|Orphan StringName: Confirmation' -Quiet)) {
+            throw 'Installer created a profile or left Godot resources at shutdown'
+          }
+          'Installer early exit clean'
+          Invoke-Playtest '--headless -- --smoke-test' 'HOLLOW_SMOKE_OK'
+          if (Test-Path $cache) { throw 'Unexpected profile in smoke test' }
+          Invoke-Playtest '--headless --quit-after 30' ''
+          $first = (Get-FileHash $cache).Hash
+          $key = (Get-FileHash "$cache.key").Hash
+          $hook = "$pwd/welcome.gd".Replace('\','/')
+          @'
+          extends Node
+
+          # Autoload for disposable 0.1.7 release checks. Never submit a form, send
+          # a message, start a guest, or touch an existing online device login.
+          func visible_controls(type):
+              var result = []
+              for node in get_tree().root.find_children("*", type, true, false):
+                  if node.is_visible_in_tree():
+                      result.append(node)
+              return result
+
+          func button(title):
+              for control in visible_controls("Button"):
+                  if control.text.strip_edges() == title:
+                      return control
+              return null
+
+          func label(title):
+              for control in visible_controls("Label"):
+                  if control.text.strip_edges() == title:
+                      return true
+              return false
+
+          func public_only():
+              for title in ["Continue with…", "Email and password", "Facebook", "Google", "Discord", "Microsoft", "Apple", "GitHub", "Menu", "Settings", "Start wave"]:
+                  if button(title) != null or label(title):
+                      return false
+              return true
+
+          func welcome():
+              if not public_only() or button("Back") != null or not visible_controls("LineEdit").is_empty():
+                  return false
+              for title in ["Sign in", "Sign up", "Continue without an account"]:
+                  var item = button(title)
+                  if item == null or item.disabled:
+                      return false
+              return label("You need internet to play. We save your progress online.") and label("New accounts and guests start fresh.")
+
+          func form(title, submit, count):
+              var fields = visible_controls("LineEdit")
+              var action = button(submit)
+              var back = button("Back")
+              if fields.size() != count or action == null or not action.disabled or back == null or back.disabled:
+                  return false
+              for i in range(count):
+                  if not fields[i].text.is_empty() or fields[i].secret != (i > 0):
+                      return false
+              return public_only() and label(title) and label("Email address")
+
+          func visit(title, heading):
+              var action = button(title)
+              if action == null or action.disabled:
+                  return false
+              action.pressed.emit()
+              for i in range(150):
+                  await get_tree().create_timer(0.1).timeout
+                  if label(heading) or button(heading) != null:
+                      return true
+              return false
+
+          func expected_providers():
+              var expected = OS.get_environment("PUBLIC_PROVIDERS").split(",", false)
+              if expected.size() == 0 or not visible_controls("LineEdit").is_empty():
+                  return false
+              for name_text in ["Google", "Discord", "Facebook", "Microsoft", "GitHub", "Apple"]:
+                  var choice = button(name_text)
+                  if name_text.to_lower() in expected:
+                      if choice == null or choice.disabled:
+                          return false
+                  elif choice != null or label(name_text):
+                      return false
+              return true
+
+          func methods(title):
+              if not await visit(title, "Continue with…") or not label(title):
+                  return false
+              var email = button("Email and password")
+              if email == null or email.disabled or button("Back") == null or not visible_controls("LineEdit").is_empty():
+                  return false
+              for provider in ["Google", "Discord", "Facebook", "Microsoft", "GitHub", "Apple"]:
+                  if button(provider) != null:
+                      return false
+              if not await visit("Continue with…", "Continue with…") or not expected_providers():
+                  return false
+              if button("Email and password") or button("Sign in") or button("Sign up") or button("Continue without an account"):
+                  return false
+              print("PROVIDERS_OK ", title, " ", OS.get_environment("PUBLIC_PROVIDERS"))
+              return await visit("Back", "Email and password") and label(title)
+
+          func stop_check(reason):
+              print("HOLLOW_WELCOME_FAIL ", reason)
+              get_tree().quit(1)
+
+          func _ready():
+              var hosted = OS.get_environment("GITHUB_ACTIONS") == "true" and OS.get_environment("RUNNER_ENVIRONMENT") == "github-hosted"
+              if not hosted and not OS.get_user_data_dir().get_file().begins_with("HollowWelcome017-"):
+                  return stop_check("requires an isolated profile")
+              if FileAccess.file_exists("user://hollow.mhs.cloud"):
+                  return stop_check("device already connected")
+              if ProjectSettings.get_setting("application/config/version", "") != "0.1.7":
+                  return stop_check("wrong release")
+              await get_tree().create_timer(1.2).timeout
+              if not welcome():
+                  return stop_check("welcome or offline-save notice")
+              # Settings and Cancel must not dismiss the online gate.
+              for key in [KEY_O, KEY_ESCAPE]:
+                  for down in [true, false]:
+                      var e = InputEventKey.new()
+                      e.keycode = key
+                      e.pressed = down
+                      get_viewport().push_input(e, true)
+                  await get_tree().process_frame
+                  if not welcome():
+                      return stop_check("navigation escaped welcome")
+              if not await methods("Sign in") or not await visit("Email and password", "Sign in with email") or not form("Sign in with email", "Sign in", 2):
+                  return stop_check("email sign-in")
+              if not await visit("Forgot password?", "Reset password") or not form("Reset password", "Send code", 1):
+                  return stop_check("password recovery")
+              if not await visit("Back", "Sign in with email") or not await visit("Back", "Email and password") or not await visit("Back", "Play online") or not welcome():
+                  return stop_check("return from recovery")
+              if not await methods("Sign up") or not await visit("Email and password", "Create account") or not form("Create account", "Create account", 3):
+                  return stop_check("email registration")
+              if not await visit("Back", "Email and password") or not await visit("Back", "Play online") or not welcome():
+                  return stop_check("return from registration")
+              if FileAccess.file_exists("user://hollow.mhs.cloud"):
+                  return stop_check("unexpected account connection")
+              print("HOLLOW_WELCOME_OK 0.1.7 online gate, public provider lists, email login, recovery and registration")
+              if OS.get_environment("HOLLOW_EXIT") == "close":
+                  print("EXIT_NORMAL")
+                  get_tree().root.close_requested.emit()
+              else:
+                  print("EXIT_DIRECT")
+                  get_tree().quit()
+          '@ | Set-Content -LiteralPath $hook -Encoding utf8NoBOM
+          $cfg = "[autoload]`nWelcomeCheck=`"*$hook`"`n"
+          $cfg | Set-Content "$(Split-Path $launcher)/override.cfg" -Encoding utf8NoBOM
+          $flags='--windowed --resolution 1100x700 --audio-driver Dummy --max-fps 30'
+          if (!$IsWindows) {
+            $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM
+            $flags += ' --rendering-method gl_compatibility --rendering-driver opengl3'
+          }
+          foreach ($attempt in 1..2) {
+            $env:HOLLOW_EXIT = if ($attempt -eq 1) {"direct"} else {"close"}
+            Invoke-Playtest $flags 'HOLLOW_WELCOME_OK 0.1.7'
+            if ((Test-Path $device) -or (Test-Path "$data/hollow.mhs")) { throw 'Unexpected login or offline save' }
+            if ((Get-FileHash "$cache.key").Hash -ne $key -or (Get-FileHash $cache).Hash -ne $first) { throw 'Idle cache changed' }
+            $signing = (Get-FileHash "$device.signing").Hash
+            if ($attempt -eq 1) { $initial = $signing } elseif ($initial -ne $signing) { throw 'Device key changed' }
+          }
+          'Clean start, sign-in forms, signed recovery availability and key reuse passed.'
+      - name: Set aside the finished test directory from packages
+        shell: pwsh
+        run: |
+          $parent = [IO.Path]::GetFullPath("$HOME/Library/Application Support/Godot/app_userdata")
+          $src = Get-Item -LiteralPath "$parent/Mushroom Hollow" -ErrorAction Stop
+          if (!$IsMacOS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $src.Parent.FullName -cne $parent -or !$src.PSIsContainer -or $src.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Require the hosted test directory' }
+          if ((Test-Path -LiteralPath "$src/hollow.mhs.cloud") -or (Test-Path -LiteralPath "$parent/finished-packages")) { throw 'Unexpected profile or previous test output' }
+          Rename-Item -LiteralPath $src.FullName -NewName 'finished-packages' -ErrorAction Stop
+      - name: Verify the candidate and both previous releases
+        working-directory: updates
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Get-VerifiedRelease($version, $file, $digest, $output) {
+            gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
+            if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
+          }
+          if ($IsWindows) {
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' new.zip
+          } else {
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' old.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' new.zip
+          }
+      - name: Probe automatic rollback and upgrade a 0.1.6 install alongside a 0.1.5 save
+        working-directory: updates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
+          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
+          $resources = if ($IsWindows) {'data_Tower Defense_windows_x86_64'} else {
+            $arch = if ((uname -m) -eq 'arm64') {'arm64'} else {'x86_64'}
+            "Contents/Resources/data_Tower Defense_macos_$arch"
+          }
+          $base=(Get-Location).Path
+          $app = "$base/game/$folder"
+          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $log = "$data/logs/godot.log"
+          $save = "$data/online.mhs"
+          $offline = "$data/hollow.mhs"
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path -LiteralPath $data)) {
+            throw 'A fresh hosted runner profile is required'
+          }
+          function Unpack($archive, $to) {
+            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
+            else {
+              ditto -x -k $archive $to
+              if ($LASTEXITCODE) {throw 'ditto failed'}
+              codesign --verify --verbose "$to/$folder"
+              if ($LASTEXITCODE) {throw 'App signature failed'}
+            }
+          }
+          function Spawn($exe, $flags) {
+            $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            Start-Process @options
+          }
+          function Open-Game($options) {
+            $game = Spawn "$app/$launcher" $options
+            if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'Launch failed' }
+            Get-Content $log
+            if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {throw 'Failed to initialize'}
+          }
+          Unpack offline.zip "$base/offline"
+          $app="$base/offline/$folder"
+          Open-Game '--headless --quit-after 30'
+          if (!(Test-Path "$offline.bak")) { Copy-Item $offline "$offline.bak" }
+          $protected = @{}
+          foreach ($file in @($offline, "$offline.key", "$offline.bak")) {
+            $protected[$file] = (Get-FileHash -LiteralPath $file).Hash
+          }
+          if ((Test-Path $save) -or (Test-Path "$offline.cloud")) {throw 'Unexpected online profile'}
+          Unpack old.zip "$base/game"
+          $app="$base/game/$folder"
+          Open-Game '--headless --quit-after 25'
+          $first = (Get-FileHash $save).Hash
+          $key = (Get-FileHash "$save.key").Hash
+          if (!(Test-Path "$save.bak")) { Copy-Item $save "$save.bak" }
+          $bak = (Get-FileHash "$save.bak").Hash
+          if ($key -eq $protected["$offline.key"] -or $first -eq $protected[$offline]) {throw 'Offline and online cache overlap'}
+          function Check-Profile {
+            foreach ($file in $protected.Keys) {
+              if ((Get-FileHash -LiteralPath $file).Hash -ne $protected[$file]) { throw 'The offline save, key or backup changed' }
+            }
+            if ((Test-Path "$offline.cloud") -or (Test-Path "$data/imported-0.1.5")) {throw 'Unexpected automatic login or offline copy'}
+            if ((Get-FileHash $save).Hash -ne $first -or (Get-FileHash "$save.key").Hash -ne $key -or (Get-FileHash "$save.bak").Hash -ne $bak) { throw 'The profile, key or backup changed' }
+          }
+          $dll="$resources/Tower Defense.dll"
+          $original=(Get-FileHash "$app/$dll").Hash
+          $attempts=if ($IsWindows) { @($true,$true,$true,$false) } else { @($true,$false) }
+          foreach ($fail in $attempts) {
+            $work="$base/game/.mh-update-$([guid]::NewGuid().ToString('N'))"
+            New-Item -ItemType Directory -Path $work | Out-Null
+            Copy-Item new.zip "$work/release.zip"
+            Unpack new.zip "$work/helper"
+            $target=(Get-FileHash "$work/helper/$folder/$dll").Hash
+            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjciLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYzNzU1LCJTaGEyNTYiOiJlODI5ZjRiNzZlMGQ4YmIxOWIwZGE4NGI1NDE4MDljYzliMDU0YjNjZDhhNjMyMzk1M2RkY2U2NzI1NWMwYzZhIn0sIk1hY09TIjp7IlNpemUiOjEzMTY1MzA0MSwiU2hhMjU2IjoiZmRkNTBhN2QxZGM5ZTExNjAwZmZlYjhjMzE0NjY0ZTBlZjhlZTEzZTdlMWFkYWEzOTk5NzcyYzFjNGE0NzhjMCJ9fQ==","Signature":"7mDFgdzJ5yH+zuikBjvva6pcJjU5FxkPJaX8ZVv/0E8CSPPbEK6SzyXuY4TYCDFbFfa2mhC8YemT6ZUAOMSNuA=="}')
+            [IO.File]::WriteAllText("$work/original",$original)
+            $stub = 'while (!(Test-Path -LiteralPath $args[0])) {Start-Sleep -Milliseconds 100}'
+            Set-Content -LiteralPath "$work/wait.ps1" -Value $stub
+            $parent=Spawn pwsh @("-NoProfile","-File","$work/wait.ps1","$work/commit")
+            $helper=Spawn "$work/helper/$folder/$launcher" "--headless -- --hollow-install $($parent.Id) --verify-launch"
+            for ($i=0; $i -lt 500 -and !$helper.HasExited -and !(Test-Path "$work/ready"); $i++) { Start-Sleep -Milliseconds 200 }
+            if (!(Test-Path "$work/ready")) { Get-ChildItem -Force $work; Get-Content $log; throw 'Staging did not finish' }
+            Check-Profile
+            $expected=if ($fail) {'invalid-test-fingerprint'} else {$first}
+            [IO.File]::WriteAllText("$work/commit",$expected)
+            if (!$helper.WaitForExit(150000)) {throw 'Update helper did not exit'}
+            Start-Sleep -Seconds 5
+            Get-Content $log
+            if ($fail) {
+              if (!(Test-Path "$work/rolled-back") -or (Get-FileHash "$app/$dll").Hash -ne $original) {Get-ChildItem -Force $work; Get-ChildItem -Force $app; Get-ChildItem -Force "$work/previous"; throw 'Rollback failed'}
+              'Rejected invalid restart and restored 0.1.6'
+            } else {
+              if (!(Test-Path "$work/started") -or !(Test-Path "$work/done") -or (Get-FileHash "$app/$dll").Hash -ne $target) {Get-ChildItem -Force $work; throw 'Replacement failed'}
+              if ((Get-FileHash "$work/previous/$folder/$dll").Hash -ne $original) {throw 'Missing previous version'}
+              '0.1.7 opened with the original profile'
+            }
+            Check-Profile
+          }
+          Open-Game '--headless -- --smoke-test'
+          if (!(Select-String -Path $log -Pattern 'HOLLOW_SMOKE_OK' -Quiet)) { throw 'Game check failed' }
+          Open-Game '--headless --quit-after 20'
+          Check-Profile
+          'Save, key and backup still identical after restart'
+          '0.1.6 kept the online cache and offline campaign separate through the upgrade to 0.1.7.'
+      - name: Set aside the finished test directory from updates
+        shell: pwsh
+        run: |
+          $parent = [IO.Path]::GetFullPath("$HOME/Library/Application Support/Godot/app_userdata")
+          $src = Get-Item -LiteralPath "$parent/Mushroom Hollow" -ErrorAction Stop
+          if (!$IsMacOS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $src.Parent.FullName -cne $parent -or !$src.PSIsContainer -or $src.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Require the hosted test directory' }
+          if ((Test-Path -LiteralPath "$src/hollow.mhs.cloud") -or (Test-Path -LiteralPath "$parent/finished-updates")) { throw 'Unexpected profile or previous test output' }
+          Rename-Item -LiteralPath $src.FullName -NewName 'finished-updates' -ErrorAction Stop
+      - name: Verify the offline release and the new candidate
+        working-directory: carryover
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Get-VerifiedRelease($version, $file, $digest, $output) {
+            gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
+            if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
+          }
+          if ($IsWindows) {
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' new.zip
+          } else {
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' new.zip
+          }
+      - name: Earn offline progress, copy and verify remote recovery twice, then remove the new guest
+        working-directory: carryover
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
+          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
+          $base=(Get-Location).Path
+          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $log = "$data/logs/godot.log"
+          $save = "$data/hollow.mhs"
+          $cache = "$data/online.mhs"
+          function Unpack($archive, $to) {
+            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
+            else {
+              ditto -x -k $archive $to
+              if ($LASTEXITCODE) {throw 'ditto failed'}
+              codesign --verify --verbose "$to/$folder"
+              if ($LASTEXITCODE) {throw 'App signature failed'}
+            }
+          }
+          function Spawn($exe, $flags) {
+            $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            Start-Process @options
+          }
+          function Open-Game($options) {
+            $game = Spawn "$app/$launcher" $options
+            if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'Launch failed' }
+            if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {throw 'Failed to initialize'}
+          }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $data)) {
+            throw 'A fresh hosted runner profile is required'
+          }
+          $login = "$save.cloud"
+          $signing = "$login.signing"
+          $env:HOLLOW_TEST_DIRECTORY=$data.Replace('\','/')
+          $env:HOLLOW_GUEST_KEY=$null
+          $env:HOLLOW_TEST_LOG="$base/qa-events.txt"
+          New-Item -ItemType File -Path $env:HOLLOW_TEST_LOG | Out-Null
+          $hook="$base/probe.gd".Replace('\','/')
+          @'
+          extends Node
+
+          # Isolated hosted release probe. Only the wrapper's new guest can reach the
+          # deletion path. No credentials, identifiers or saved content enter output.
+          const LOGIN = "user://hollow.mhs.cloud"
+          const SIGNING = "user://hollow.mhs.cloud.signing"
+          const STARTED = "user://qa-guest-started"
+          func mark(stage):
+              print("GUEST_QA ", stage)
+              var file = FileAccess.open(OS.get_environment("HOLLOW_TEST_LOG"), FileAccess.READ_WRITE)
+              if file != null:
+                  file.seek_end()
+                  file.store_line(stage)
+                  file.close()
+
+          func fail(stage):
+              mark("FAIL " + stage)
+              get_tree().quit(1)
+
+          func visible_controls(type):
+              var result = []
+              for node in get_tree().root.find_children("*", type, true, false):
+                  if node.is_visible_in_tree():
+                      result.append(node)
+              return result
+
+          func button(title):
+              for control in visible_controls("Button"):
+                  if control.text.strip_edges() == title and not control.disabled:
+                      return control
+              return null
+
+          func label(title):
+              for control in visible_controls("Label"):
+                  if control.text.strip_edges() == title:
+                      return true
+              return false
+
+          func blocked():
+              var layer = get_tree().root.find_child("OnlinePlay", true, false)
+              return layer != null and layer.is_visible_in_tree()
+
+          func wait_for(title, limit = 15.0):
+              var until = Time.get_ticks_msec() + int(limit * 1000)
+              while Time.get_ticks_msec() < until:
+                  if not blocked() and button(title) != null:
+                      return true
+                  await get_tree().create_timer(0.1).timeout
+              return false
+
+          func click(title):
+              var control = button(title)
+              if control == null or blocked():
+                  return false
+              control.pressed.emit()
+              return true
+
+          func tap(key):
+              for down in [true, false]:
+                  var ev = InputEventKey.new()
+                  ev.keycode = key
+                  ev.pressed = down
+                  get_viewport().push_input(ev, true)
+
+          func same_guest():
+              return FileAccess.file_exists(LOGIN) and FileAccess.file_exists(STARTED) and FileAccess.file_exists(SIGNING) and FileAccess.get_sha256(SIGNING) == OS.get_environment("HOLLOW_GUEST_KEY")
+
+          func requested_close():
+              get_tree().root.close_requested.emit()
+              await get_tree().create_timer(12.0).timeout
+              fail("normal close did not finish")
+
+          func buttons():
+              var result = {}
+              for b in get_tree().root.find_children("*", "Button", true, false):
+                  if b.is_visible_in_tree() and not b.disabled:
+                      result[b.text.strip_edges()] = b
+              return result
+
+          func earn():
+              var complete = false
+              var launched = 0
+              for i in range(600):
+                  var bar = buttons()
+                  if bar.has("Start campaign"):
+                      if launched != 4:
+                          return fail("Wrong tutorial wave count")
+                      bar["Start campaign"].pressed.emit()
+                      complete = true
+                      break
+                  elif bar.has("Resume"):
+                      bar["Resume"].pressed.emit()
+                  elif bar.has("Pause"):
+                      pass
+                  elif bar.has("Start wave"):
+                      if bar.has("1×") or bar.has("2×"):
+                          tap(KEY_F)
+                      else:
+                          launched += 1
+                          mark("Tutorial wave " + str(launched))
+                          bar["Start wave"].pressed.emit()
+                  elif bar.has("Meet upgrades again"):
+                      tap(KEY_Q)
+                  else:
+                      tap(KEY_ENTER)
+                  await get_tree().create_timer(0.16).timeout
+              if not complete:
+                  return fail("Lesson timeout")
+              await get_tree().create_timer(0.5).timeout
+              if buttons().has("Later") and label("Update available"):
+                  buttons()["Later"].pressed.emit()
+                  await get_tree().create_timer(0.25).timeout
+              for key in [KEY_1, KEY_ENTER, KEY_RIGHT, KEY_RIGHT, KEY_ENTER, KEY_RIGHT, KEY_RIGHT, KEY_RIGHT, KEY_ENTER]:
+                  tap(key)
+                  await get_tree().create_timer(0.12).timeout
+              if not buttons().has("Start wave"):
+                  return fail("Cannot launch Autumn")
+              buttons()["Start wave"].pressed.emit()
+              mark("Autumn launched")
+              for i in range(200):
+                  await get_tree().create_timer(0.25).timeout
+                  var bar = buttons()
+                  if bar.has("Resume"):
+                      bar["Resume"].pressed.emit()
+                  elif bar.has("Start wave"):
+                      break
+                  elif bar.has("1×") or bar.has("2×"):
+                      tap(KEY_F)
+              if not buttons().has("Start wave"):
+                  return fail("Wave timeout")
+              tap(KEY_R)
+              await get_tree().create_timer(0.4).timeout
+              if not buttons().has("Go home") or not label("+1"):
+                  return fail("No wave reward")
+              buttons()["Go home"].pressed.emit()
+              await get_tree().create_timer(0.8).timeout
+              if not reward_visible():
+                  return fail("Missing village reward")
+              mark("OFFLINE_EARNED_ONE_MOONSTONE")
+              get_tree().quit()
+
+          func reward_visible():
+              if not label("Back home") or not label("+1") or not button("Play again") or label("Tutorial"):
+                  return false
+              for title in visible_controls("Label"):
+                  if title.text.strip_edges() == "MOONSTONES":
+                      for value in title.get_parent().get_children():
+                          if value is Label and value != title and value.is_visible_in_tree() and value.text.strip_edges() == "1":
+                              return true
+              return false
+
+          func check_offline():
+              if label("Update available") and button("Later"):
+                  click("Later")
+                  await get_tree().create_timer(0.25).timeout
+              if not reward_visible():
+                  return fail("lost original offline reward")
+              mark("ORIGINAL_REOPENED_WITH_REWARD")
+              get_tree().quit()
+
+          func import_guest():
+              if FileAccess.file_exists(LOGIN) or FileAccess.file_exists(SIGNING) or FileAccess.file_exists(STARTED):
+                  return fail("not a fresh guest")
+              if not await wait_for("Continue without an account") or not label("Play online") or not button("Sign in") or not button("Sign up"):
+                  return fail("wrong welcome")
+              if not label("Your first new account or guest will copy your 0.1.5 save. The original stays offline."):
+                  return fail("missing copy notice")
+              if not FileAccess.file_exists("user://hollow.mhs") or FileAccess.file_exists("user://imported-0.1.5"):
+                  return fail("expected unused offline save")
+              mark("COPY_NOTICE_OK")
+              var started = FileAccess.open(STARTED, FileAccess.WRITE)
+              if started == null:
+                  return fail("could not guard guest")
+              started.store_line("one guest requested")
+              started.close()
+              if not click("Continue without an account"):
+                  return fail("guest button")
+              if not await wait_for("Play again", 35) or not reward_visible():
+                  return fail("guest did not restore last result")
+              if not FileAccess.file_exists(LOGIN) or not FileAccess.file_exists(SIGNING) or not FileAccess.file_exists("user://imported-0.1.5"):
+                  return fail("missing imported device state")
+              mark("GUEST_HAS_ONE_MOONSTONE")
+              await requested_close()
+
+          func recover():
+              if not same_guest() or not await wait_for("Play again", 35) or not reward_visible():
+                  return fail("remote reward missing")
+              mark("REMOTE_ONE_MOONSTONE")
+              if not click("Play again"):
+                  return fail("cannot start new online campaign")
+              if not await wait_for("Start wave", 25) or not label("Autumn Clearing") or not label("150"):
+                  return fail("campaign start")
+              tap(KEY_1)
+              await get_tree().create_timer(0.2).timeout
+              tap(KEY_ENTER)
+              if not label("100") or not label("Acorn Archer") or not label("Stump B") or not button("Undo") or not blocked():
+                  return fail("placement before sync")
+              mark("PLACED_ARCHER_100_CLOSE_PENDING")
+              await requested_close()
+
+          func inspect():
+              if not await wait_for("Start wave", 20) or not same_guest():
+                  return fail("resume")
+              if not label("Autumn Clearing") or not label("100") or not label("20 / 20") or not button("Undo") or label("Tutorial"):
+                  return fail("campaign or balance")
+              tap(KEY_RIGHT)
+              await get_tree().process_frame
+              tap(KEY_LEFT)
+              await get_tree().create_timer(0.2).timeout
+              if not label("Acorn Archer") or not label("Stump B") or button("Build   50"):
+                  return fail("restored defender")
+              mark("RESUMED_ARCHER_100")
+              await erase()
+
+          func erase():
+              if not same_guest() or not await wait_for("Menu", 20):
+                  return fail("missing fresh guest")
+              if not click("Menu") or not await wait_for("Account settings") or not click("Account settings"):
+                  return fail("account menu")
+              if not await wait_for("Link a sign-in", 20) or not label("Guest") or not label("Your progress is synced.") or button("Manage sign-ins"):
+                  return fail("expected unlinked synced guest")
+              mark("SYNCED_UNLINKED_GUEST")
+              for title in ["Cloud saves","Manage save","Delete cloud profile"]:
+                  if not await wait_for(title) or not click(title):
+                      return fail("delete navigation")
+              await get_tree().process_frame
+              var fields = visible_controls("LineEdit")
+              if not same_guest() or fields.size() != 1 or not fields[0].text.is_empty() or not label("Type DELETE to permanently erase your progress and linked sign-ins."):
+                  return fail("delete guard")
+              fields[0].text = "DELETE"
+              fields[0].text_changed.emit("DELETE")
+              if not click("Delete cloud profile") or not await wait_for("Delete") or not button("Cancel") or not label("Delete cloud profile?"):
+                  return fail("delete confirmation")
+              if not same_guest() or not click("Delete"):
+                  return fail("device changed")
+              if not await wait_for("Continue without an account", 25) or not label("Cloud profile deleted.") or FileAccess.file_exists(LOGIN):
+                  return fail("delete not acknowledged")
+              mark("REMOVED_CONFIRMED")
+              if OS.get_environment("HOLLOW_TEST_MODE") == "inspect":
+                  if not label("Your 0.1.5 save was already copied. New profiles start fresh."):
+                      return fail("missing one-time receipt notice")
+                  mark("ONE_TIME_NOTICE_OK")
+              await requested_close()
+
+          func _ready():
+              var stage = OS.get_environment("HOLLOW_TEST_MODE")
+              if OS.get_environment("GITHUB_ACTIONS") != "true" or OS.get_environment("RUNNER_ENVIRONMENT") != "github-hosted":
+                  return fail("requires hosted runner")
+              if OS.get_environment("GITHUB_REPOSITORY") != "LianEifert/mushroom-hollow-downloads":
+                  return fail("repository guard")
+              var user_path = OS.get_environment("HOLLOW_TEST_DIRECTORY").simplify_path()
+              if OS.get_user_data_dir().simplify_path() != user_path or user_path.get_file() != "Mushroom Hollow":
+                  return fail("wrong isolated profile")
+              var expected = "0.1.5" if stage in ["earn", "offline"] else "0.1.7"
+              if OS.get_name() == "macOS" and expected == "0.1.5":
+                  # The published 0.1.5 Mac pack lacks application/config/version.
+                  # Pin its exact game pack and signed 0.1.5 build 6 bundle metadata.
+                  var contents = OS.get_executable_path().get_base_dir().get_base_dir()
+                  if FileAccess.get_sha256(contents.path_join("Info.plist")) != "f61b06ce7d1a3b1714784d61ce6a5976099a0b753e88197bccb9513256964e34":
+                      return fail("wrong offline Mac bundle")
+                  if FileAccess.get_sha256(contents.path_join("Resources/Mushroom Hollow.pck")) != "60852b3f943c11c586d72e8b736874d1603905ef42eba4315c5a02e18581876a":
+                      return fail("wrong offline Mac pack")
+                  mark("MAC_015_BUILD_6_VERIFIED")
+              elif ProjectSettings.get_setting("application/config/version", "") != expected:
+                  return fail("unexpected version")
+              await get_tree().create_timer(1.0).timeout
+              match stage:
+                  "earn": await earn()
+                  "import": await import_guest()
+                  "recover": await recover()
+                  "inspect": await inspect()
+                  "cleanup": await erase()
+                  "offline": await check_offline()
+                  _: fail("invalid test stage")
+          '@ | Set-Content $hook -Encoding utf8NoBOM
+          function Run-UI($stage,$limit) {
+            $env:HOLLOW_TEST_MODE=$stage
+            $hookdir=Split-Path "$app/$launcher" -Parent
+            # The test uses a copy, leaving the reference archives unchanged.
+            $cfg="[autoload]`nLiveCheck=`"*$hook`"`n"
+            $cfg | Set-Content "$hookdir/override.cfg" -Encoding utf8NoBOM
+            if (!$IsWindows) { $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM }
+            $flags='--windowed --resolution 1360x800 --audio-driver Dummy --max-fps 30'
+            if (!$IsWindows) { $flags+=' --rendering-method gl_compatibility --rendering-driver opengl3' }
+            $game=Spawn "$app/$launcher" $flags
+            $exited=$game.WaitForExit($limit*1000)
+            if (!$exited) {
+              $game.Kill()
+              $game.WaitForExit()
+              throw "Timed out in $stage"
+            }
+            Get-Content -LiteralPath $env:HOLLOW_TEST_LOG | Where-Object {$_ -match '^[A-Za-z0-9_. ]+$'}
+            if ($game.ExitCode -ne 0) { throw "UI failure in $stage" }
+            if (Select-String -Path $log -Quiet -Pattern 'ERROR:|Profile write failed') {
+              throw "Game error in $stage"
+            }
+          }
+          function Assert-Event($text) {
+            if (!(Select-String -Path $env:HOLLOW_TEST_LOG -SimpleMatch -Pattern $text -Quiet)) {throw "Missing $text"}
+            "Verified $text"
+          }
+          function Check-Offline {
+            foreach ($file in $offlineHashes.Keys) {
+              if ((Get-FileHash -LiteralPath $file).Hash -ne $offlineHashes[$file]) {throw 'Offline save, key or backup changed'}
+            }
+          }
+          function Confirm-Guest {
+            if (!(Test-Path "$data/qa-guest-started") -or !(Test-Path -LiteralPath $login) -or !(Test-Path -LiteralPath $signing)) {
+              throw 'No marked guest login'
+            }
+            $key=(Get-FileHash -LiteralPath $signing).Hash.ToLowerInvariant()
+            if (!$env:HOLLOW_GUEST_KEY) { $env:HOLLOW_GUEST_KEY=$key }
+            if ($key -cne $env:HOLLOW_GUEST_KEY) {throw 'Device key changed'}
+          }
+          function Hide-OnlineCache([string]$stage) {
+            Check-Offline
+            Confirm-Guest
+            if ($stage -notin @('first','second') -or !(Test-Path "$data/imported-0.1.5")) {throw 'Missing import receipt'}
+            if ((Get-FileHash -LiteralPath "$cache.key").Hash -ne $onlineKey) {throw 'Changed online cache key'}
+            if (!(Test-Path $cache) -or ($stage -eq 'second' -and !(Test-Path "$cache.bak"))) {throw 'No campaign to recover'}
+            $target=(New-Item -ItemType Directory -Path "$base/$stage").FullName
+            foreach($file in @('online.mhs','online.mhs.bak')){
+              $source=Join-Path $data $file
+              if (!(Test-Path -LiteralPath $source)) {continue}
+              $from=Get-Item -LiteralPath $source
+              if ($from.Directory.FullName -ne [IO.Path]::GetFullPath($data) -or $from.Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Only remove the hosted test cache'}
+              Move-Item -LiteralPath $from.FullName -Destination (Join-Path $target $file)
+            }
+            if ((Test-Path $cache) -or (Test-Path "$cache.bak")) {throw 'Cached campaign still present'}
+            Write-Output "REMOTE_READ_REQUIRED $stage"
+          }
+          Unpack offline.zip "$base/offline"
+          $app="$base/offline/$folder"
+          Open-Game '--headless --quit-after 30'
+          "[updates]`ncheck_on_startup=false`n[ui]`nadvanced_info=true" | Set-Content "$data/hollow-options.cfg" -Encoding utf8NoBOM
+          Run-UI earn 225
+          Assert-Event 'OFFLINE_EARNED_ONE_MOONSTONE'
+          $offlineHashes=@{}
+          foreach($file in @($save,"$save.key","$save.bak")) { $offlineHashes[$file]=(Get-FileHash -LiteralPath $file).Hash }
+          foreach($file in @($cache,"$cache.key","$cache.bak",$login,$signing,"$data/qa-guest-started","$data/imported-0.1.5")) {
+            if (Test-Path -LiteralPath $file) {throw 'Existing online profile or import receipt'}
+          }
+          Unpack new.zip "$base/candidate"
+          $app="$base/candidate/$folder"
+          try {
+            Run-UI import 95
+            Assert-Event 'COPY_NOTICE_OK'
+            Assert-Event 'GUEST_HAS_ONE_MOONSTONE'
+            Confirm-Guest
+            $onlineKey=(Get-FileHash -LiteralPath "$cache.key").Hash
+            if ($onlineKey -eq $offlineHashes["$save.key"]) {throw 'Offline and online slots share a key'}
+            Hide-OnlineCache 'first'
+            Run-UI recover 110
+            Assert-Event 'REMOTE_ONE_MOONSTONE'
+            Assert-Event 'PLACED_ARCHER_100_CLOSE_PENDING'
+            Hide-OnlineCache 'second'
+            Run-UI inspect 135
+            Assert-Event 'RESUMED_ARCHER_100'
+            Assert-Event 'SYNCED_UNLINKED_GUEST'
+            Assert-Event 'REMOVED_CONFIRMED'
+            Assert-Event 'ONE_TIME_NOTICE_OK'
+            if (Test-Path $login) {throw 'Guest still connected'}
+          } finally {
+            if (Test-Path -LiteralPath $login) {
+              Confirm-Guest
+              Unpack new.zip "$base/cleanup"
+              $app="$base/cleanup/$folder"
+              Run-UI cleanup 120
+              Assert-Event 'REMOVED_CONFIRMED'
+            }
+            if (Test-Path -LiteralPath $login) {throw 'Guest deletion not confirmed'}
+            $env:HOLLOW_GUEST_KEY=$null
+            Check-Offline
+          }
+          if (!(Test-Path "$data/imported-0.1.5")) {throw 'Lost one-time import receipt after sign-out'}
+          $app="$base/offline/$folder"
+          Run-UI offline 75
+          Assert-Event 'ORIGINAL_REOPENED_WITH_REWARD'
+          Check-Offline
+          'CARRYOVER_OK 0.1.5 earned one Moonstone. The new 0.1.7 guest recovered the result and a new Archer from the server.'
+          'OFFLINE_OK Original campaign, key and backup are byte-identical after migration, remote recovery and cleanup.'
+      - name: Set aside the finished test directory from carryover
+        shell: pwsh
+        run: |
+          $parent = [IO.Path]::GetFullPath("$HOME/Library/Application Support/Godot/app_userdata")
+          $src = Get-Item -LiteralPath "$parent/Mushroom Hollow" -ErrorAction Stop
+          if (!$IsMacOS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $src.Parent.FullName -cne $parent -or !$src.PSIsContainer -or $src.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Require the hosted test directory' }
+          if ((Test-Path -LiteralPath "$src/hollow.mhs.cloud") -or (Test-Path -LiteralPath "$parent/finished-carryover")) { throw 'Unexpected profile or previous test output' }
+          Rename-Item -LiteralPath $src.FullName -NewName 'finished-carryover' -ErrorAction Stop
+      - name: Verify the public 0.1.5 and 0.1.6 clients
+        working-directory: live-update
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Get-VerifiedRelease($version, $file, $digest, $output) {
+            gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
+            if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
+          }
+          if ($IsWindows) {
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
+          } else {
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' old.zip
+          }
+      - name: Play, update and check progress
+        env:
+          TEST_RUNNERS: ${{ inputs.runners }}
+          TEST_PHASE: rehearse
+        working-directory: live-update
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
+          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
+          $resources = if ($IsWindows) {'data_Tower Defense_windows_x86_64'} else {
+            $arch = if ((uname -m) -eq 'arm64') {'arm64'} else {'x86_64'}
+            "Contents/Resources/data_Tower Defense_macos_$arch"
+          }
+          $base=(Get-Location).Path
+          $app = "$base/game/$folder"
+          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $log = "$data/logs/godot.log"
+          $save = "$data/hollow.mhs"
+          $cache = "$data/online.mhs"
+          function Unpack($archive, $to) {
+            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
+            else {
+              ditto -x -k $archive $to
+              if ($LASTEXITCODE) {throw 'ditto failed'}
+              codesign --verify --verbose "$to/$folder"
+              if ($LASTEXITCODE) {throw 'App signature failed'}
+            }
+          }
+          function Spawn($exe, $flags) {
+            $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            Start-Process @options
+          }
+          function Open-Game($options) {
+            $game = Spawn "$app/$launcher" $options
+            if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'Launch failed' }
+            if (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log) {throw 'Failed to initialize'}
+          }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $data)) {
+            throw 'A fresh hosted runner profile is required'
+          }
+          if ($env:TEST_PHASE -notin @('live','rehearse')) {throw 'Invalid stage'}
+          $login = "$save.cloud"
+          $signing = "$login.signing"
+          $env:HOLLOW_TEST_DIRECTORY=$data.Replace('\','/')
+          $env:HOLLOW_GUEST_KEY=$null
+          $env:HOLLOW_TEST_LOG="$base/qa-events.txt"
+          New-Item -ItemType File -Path $env:HOLLOW_TEST_LOG | Out-Null
+          $hook="$base/probe.gd".Replace('\','/')
+          @'
+          extends Node
+
+          # Isolated hosted release probe. Only the wrapper's new guest can reach the
+          # deletion path. No credentials, identifiers or saved content enter output.
+          const LOGIN = "user://hollow.mhs.cloud"
+          const SIGNING = "user://hollow.mhs.cloud.signing"
+          const STARTED = "user://qa-guest-started"
+          func mark(stage):
+              print("GUEST_QA ", stage)
+              var file = FileAccess.open(OS.get_environment("HOLLOW_TEST_LOG"), FileAccess.READ_WRITE)
+              if file != null:
+                  file.seek_end()
+                  file.store_line(stage)
+                  file.close()
+
+          func fail(stage):
+              mark("FAIL " + stage)
+              get_tree().quit(1)
+
+          func visible_controls(type):
+              var result = []
+              for node in get_tree().root.find_children("*", type, true, false):
+                  if node.is_visible_in_tree():
+                      result.append(node)
+              return result
+
+          func button(title):
+              for control in visible_controls("Button"):
+                  if control.text.strip_edges() == title and not control.disabled:
+                      return control
+              return null
+
+          func label(title):
+              for control in visible_controls("Label"):
+                  if control.text.strip_edges() == title:
+                      return true
+              return false
+
+          func blocked():
+              var layer = get_tree().root.find_child("OnlinePlay", true, false)
+              return layer != null and layer.is_visible_in_tree()
+
+          func wait_for(title, limit = 15.0):
+              var until = Time.get_ticks_msec() + int(limit * 1000)
+              while Time.get_ticks_msec() < until:
+                  if not blocked() and button(title) != null:
+                      return true
+                  await get_tree().create_timer(0.1).timeout
+              return false
+
+          func click(title):
+              var control = button(title)
+              if control == null or blocked():
+                  return false
+              control.pressed.emit()
+              return true
+
+          func tap(key):
+              for down in [true, false]:
+                  var ev = InputEventKey.new()
+                  ev.keycode = key
+                  ev.pressed = down
+                  get_viewport().push_input(ev, true)
+
+          func same_guest():
+              return FileAccess.file_exists(LOGIN) and FileAccess.file_exists(STARTED) and FileAccess.file_exists(SIGNING) and FileAccess.get_sha256(SIGNING) == OS.get_environment("HOLLOW_GUEST_KEY")
+
+          func requested_close():
+              get_tree().root.close_requested.emit()
+              await get_tree().create_timer(12.0).timeout
+              fail("normal close did not finish")
+
+          func first():
+              if FileAccess.file_exists(LOGIN) or FileAccess.file_exists(SIGNING) or FileAccess.file_exists(STARTED):
+                  return fail("not a fresh guest")
+              if not await wait_for("Continue without an account") or not label("Play online") or not button("Sign in") or not button("Sign up"):
+                  return fail("wrong welcome")
+              var started = FileAccess.open(STARTED, FileAccess.WRITE)
+              if started == null:
+                  return fail("could not guard guest")
+              started.store_line("one guest requested")
+              started.close()
+              if not click("Continue without an account"):
+                  return fail("guest button")
+              if not await wait_for("Menu", 25) or not label("Tutorial") or not FileAccess.file_exists(LOGIN) or not FileAccess.file_exists(SIGNING):
+                  return fail("guest creation")
+              mark("CREATED")
+              var launched = 0
+              for i in range(720):
+                  if blocked():
+                      if button("Retry") or button("Load latest save") or button("Sign in again"):
+                          return fail("sync interrupted lesson")
+                  elif button("Start campaign"):
+                      if launched != 4:
+                          return fail("tutorial length")
+                      mark("TUTORIAL_SYNCED")
+                      click("Start campaign")
+                      break
+                  elif button("Resume"):
+                      click("Resume")
+                  elif button("Pause"):
+                      pass
+                  elif button("Start wave"):
+                      if button("1×") or button("2×"):
+                          tap(KEY_F)
+                      else:
+                          launched += 1
+                          click("Start wave")
+                  elif button("Meet upgrades again"):
+                      tap(KEY_Q)
+                  else:
+                      tap(KEY_ENTER)
+                  await get_tree().create_timer(0.16).timeout
+              if not await wait_for("Start wave", 5) or not label("Autumn Clearing") or not label("150"):
+                  return fail("campaign start")
+              tap(KEY_1)
+              await get_tree().create_timer(0.2).timeout
+              tap(KEY_ENTER)
+              if not label("100") or not label("Acorn Archer") or not label("Stump B") or not button("Undo") or not blocked():
+                  return fail("placement before sync")
+              mark("PLACED_ARCHER_100_CLOSE_PENDING")
+              await requested_close()
+
+          func inspect():
+              if not await wait_for("Start wave", 20) or not same_guest():
+                  return fail("resume")
+              if not label("Autumn Clearing") or not label("100") or not label("20 / 20") or not button("Undo") or label("Tutorial"):
+                  return fail("campaign or balance")
+              tap(KEY_RIGHT)
+              await get_tree().process_frame
+              tap(KEY_LEFT)
+              await get_tree().create_timer(0.2).timeout
+              if not label("Acorn Archer") or not label("Stump B") or button("Build   50"):
+                  return fail("restored defender")
+              mark("RESUMED_ARCHER_100")
+              await erase()
+
+          func erase():
+              if not same_guest() or not await wait_for("Menu", 20):
+                  return fail("missing fresh guest")
+              if not click("Menu") or not await wait_for("Account settings") or not click("Account settings"):
+                  return fail("account menu")
+              if not await wait_for("Link a sign-in", 20) or not label("Guest") or not label("Your progress is synced.") or button("Manage sign-ins"):
+                  return fail("expected unlinked synced guest")
+              mark("SYNCED_UNLINKED_GUEST")
+              for title in ["Cloud saves","Manage save","Delete cloud profile"]:
+                  if not await wait_for(title) or not click(title):
+                      return fail("delete navigation")
+              await get_tree().process_frame
+              var fields = visible_controls("LineEdit")
+              if not same_guest() or fields.size() != 1 or not fields[0].text.is_empty() or not label("Type DELETE to permanently erase your progress and linked sign-ins."):
+                  return fail("delete guard")
+              fields[0].text = "DELETE"
+              fields[0].text_changed.emit("DELETE")
+              if not click("Delete cloud profile") or not await wait_for("Delete") or not button("Cancel") or not label("Delete cloud profile?"):
+                  return fail("delete confirmation")
+              if not same_guest() or not click("Delete"):
+                  return fail("device changed")
+              if not await wait_for("Continue without an account", 25) or not label("Cloud profile deleted.") or FileAccess.file_exists(LOGIN):
+                  return fail("delete not acknowledged")
+              mark("REMOVED_CONFIRMED")
+              await requested_close()
+
+          func install():
+              if not await wait_for("Start wave", 30) or not same_guest() or not label("100") or not label("Autumn Clearing"):
+                  return fail("wrong guest before update")
+              if not click("Menu") or not await wait_for("Account settings"):
+                  return fail("settings menu")
+              if not click("Settings   ·   Update") and not click("Settings"):
+                  return fail("settings button")
+              if not await wait_for("Updates") or not click("Updates"):
+                  return fail("updates button")
+              if not await wait_for("Update now", 15):
+                  if not click("Check now") or not await wait_for("Update now", 20):
+                      return fail("no live offer")
+              if not same_guest() or not label("0.1.7") or not label("0.1.6"):
+                  return fail("wrong update offer")
+              mark("OFFER_OK 0.1.7")
+              if not click("Update now"):
+                  return fail("update button")
+              await get_tree().create_timer(0.2).timeout
+              if not label("Updating Mushroom Hollow") or not button("Cancel"):
+                  return fail("transfer did not start")
+              mark("DOWNLOAD_STARTED")
+              for i in range(900):
+                  await get_tree().create_timer(0.25).timeout
+                  if not label("Updating Mushroom Hollow") and not button("Cancel"):
+                      await get_tree().create_timer(4.0).timeout
+                      return fail("transfer stopped")
+              fail("transfer timeout")
+
+          func _ready():
+              var stage = OS.get_environment("HOLLOW_TEST_MODE")
+              var live = OS.get_environment("TEST_PHASE") == "live"
+              if OS.get_environment("GITHUB_ACTIONS") != "true" or OS.get_environment("RUNNER_ENVIRONMENT") != "github-hosted":
+                  return fail("requires hosted runner")
+              if OS.get_environment("GITHUB_REPOSITORY") != "LianEifert/mushroom-hollow-downloads":
+                  return fail("repository guard")
+              var user_path = OS.get_environment("HOLLOW_TEST_DIRECTORY").simplify_path()
+              if OS.get_user_data_dir().simplify_path() != user_path or user_path.get_file() != "Mushroom Hollow":
+                  return fail("wrong isolated profile")
+              var expected = "0.1.7" if live and stage == "inspect" else "0.1.6"
+              if ProjectSettings.get_setting("application/config/version", "") != expected:
+                  return fail("unexpected version")
+              await get_tree().create_timer(1.0).timeout
+              match stage:
+                  "seed": await first()
+                  "install":
+                      # If the installer rolls back, its child can inherit the stage.
+                      if not live or FileAccess.file_exists("user://qa-upgrade-attempt"):
+                          return fail("unexpected second install")
+                      var guard = FileAccess.open("user://qa-upgrade-attempt", FileAccess.WRITE)
+                      if guard == null:
+                          return fail("install guard")
+                      guard.store_line("one installer attempt")
+                      guard.close()
+                      await install()
+                  "inspect": await inspect()
+                  "cleanup": await erase()
+                  _: fail("invalid test stage")
+          '@ | Set-Content $hook -Encoding utf8NoBOM
+          function Run-UI($stage,$limit) {
+            $env:HOLLOW_TEST_MODE=$stage
+            $hookdir=Split-Path "$app/$launcher" -Parent
+            # The test uses a copy, leaving the reference archives unchanged.
+            $cfg="[autoload]`nLiveCheck=`"*$hook`"`n"
+            $cfg | Set-Content "$hookdir/override.cfg" -Encoding utf8NoBOM
+            if (!$IsWindows) { $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM }
+            $flags='--windowed --resolution 1360x800 --audio-driver Dummy --max-fps 30'
+            if (!$IsWindows) { $flags+=' --rendering-method gl_compatibility --rendering-driver opengl3' }
+            $game=Spawn "$app/$launcher" $flags
+            # The installed app chooses its own renderer on restart.
+            $exited=$game.WaitForExit($limit*1000)
+            if (!$exited) {
+              $game.Kill()
+              $game.WaitForExit()
+              throw "Timed out in $stage"
+            }
+            Get-Content -LiteralPath $env:HOLLOW_TEST_LOG | Where-Object {$_ -match '^[A-Za-z0-9_. ]+$'}
+            if ($game.ExitCode -ne 0) { throw "UI failure in $stage" }
+            if ($stage -ne 'install' -and (Select-String -Path $log -Quiet -Pattern 'ERROR:|Profile write failed')) {
+              throw "Game error in $stage"
+            }
+          }
+          function Assert-Event($text) {
+            if (!(Select-String -Path $env:HOLLOW_TEST_LOG -SimpleMatch -Pattern $text -Quiet)) {throw "Missing $text"}
+            "Verified $text"
+          }
+          function Check-Offline {
+            foreach ($file in $offlineHashes.Keys) {
+              if ((Get-FileHash -LiteralPath $file).Hash -ne $offlineHashes[$file]) {throw 'Offline save, key or backup changed'}
+            }
+          }
+          function Check-Progress {
+            Check-Offline
+            if (Test-Path "$data/imported-0.1.5") { throw 'Existing online profile consumed an offline save' }
+            foreach ($file in $onlineHashes.Keys) {
+              if ((Get-FileHash -LiteralPath $file).Hash -ne $onlineHashes[$file]) {throw 'Online save, key or backup changed'}
+            }
+            # Windows rotates the credential encryption during authenticated reads.
+            # The unchanged signing key and restored guest prove that the login survived.
+            if ((Get-Item -LiteralPath $login).Length -lt 1 -or (Get-FileHash -LiteralPath $signing).Hash -ne $env:HOLLOW_GUEST_KEY) {
+              throw 'Lost device login or signing key'
+            }
+          }
+          function Stop-TestCopy {
+            $exe = "$base/game/$folder/$launcher"
+            if (Test-Path -LiteralPath $exe) {
+              $exact = (Resolve-Path -LiteralPath $exe).Path
+              foreach($copy in @(Get-Process -Name 'Mushroom Hollow' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exact})) {
+                $copy.Kill()
+                if (!$copy.WaitForExit(30000)) {throw 'Isolated process is still running'}
+              }
+            }
+          }
+          Unpack offline.zip "$base/offline"
+          $app="$base/offline/$folder"
+          Open-Game '--headless --quit-after 30'
+          if (!(Test-Path "$save.bak")) { Copy-Item $save "$save.bak" }
+          $offlineHashes=@{}
+          foreach ($file in @($save, "$save.key", "$save.bak")) { $offlineHashes[$file]=(Get-FileHash -LiteralPath $file).Hash }
+          if ((Test-Path $cache) -or (Test-Path $login) -or (Test-Path $signing)) {throw 'Expected a fresh guest environment'}
+          Unpack old.zip "$base/game"
+          $app="$base/game/$folder"
+          $original=(Get-FileHash "$app/$resources/Tower Defense.dll").Hash
+          "[updates]`ncheck_on_startup=false`n[ui]`nadvanced_info=true" | Set-Content "$data/hollow-options.cfg" -Encoding utf8NoBOM
+          try {
+            Run-UI seed 200
+            Assert-Event 'TUTORIAL_SYNCED'
+            Assert-Event 'PLACED_ARCHER_100_CLOSE_PENDING'
+            if (!(Test-Path "$data/qa-guest-started") -or !(Test-Path $login)) {throw 'Expected a new guest'}
+            $env:HOLLOW_GUEST_KEY=(Get-FileHash -LiteralPath $signing).Hash.ToLowerInvariant()
+            $onlineHashes=@{}
+            foreach ($file in @($cache, "$cache.key", "$cache.bak")) { $onlineHashes[$file]=(Get-FileHash -LiteralPath $file).Hash }
+            if ($onlineHashes[$cache] -eq $offlineHashes[$save] -or $onlineHashes["$cache.key"] -eq $offlineHashes["$save.key"]) {
+              throw 'The online client needs its own cache and key'
+            }
+            Check-Progress
+            if ($env:TEST_PHASE -eq 'live') {
+              "[updates]`ncheck_on_startup=true`n[ui]`nadvanced_info=true" | Set-Content "$data/hollow-options.cfg" -Encoding utf8NoBOM
+              Run-UI install 270
+              Assert-Event 'OFFER_OK 0.1.7'
+              Assert-Event 'DOWNLOAD_STARTED'
+              $work=@(Get-ChildItem "$base/game" -Force -Directory -Filter '.mh-update-*')
+              if ($work.Count -ne 1) {throw 'Expected one installation'}
+              $work=$work[0].FullName
+              for ($i=0; $i -lt 480 -and !(Test-Path "$work/done") -and !(Test-Path "$work/rolled-back"); $i++) { Start-Sleep -Milliseconds 250 }
+              if (!(Test-Path "$work/done") -or !(Test-Path "$work/started") -or (Get-Content "$work/started" -Raw) -ne '0.1.7') {
+                Check-Progress
+                if (Test-Path "$work/rolled-back") { 'SAVE_OK Prior installation restored, unchanged save, backup and key' }
+                throw 'Automatic restart not confirmed'
+              }
+              Check-Progress
+              if (!$IsWindows) {
+                codesign --verify --verbose "$app"
+                if ($LASTEXITCODE -ne 0) {throw 'Installed app validation failed'}
+              }
+              if ((Get-FileHash "$work/previous/$folder/$resources/Tower Defense.dll").Hash -ne $original) {throw 'Prior app missing'}
+              if ((Get-FileHash "$app/$resources/Tower Defense.dll").Hash -eq $original) {throw 'App unchanged'}
+              $copies=@(Get-ChildItem "$data/BeforeUpdates" -File -Filter 'Hollow-0.1.6-*.mhs')
+              if ($copies.Count -ne 1 -or $copies[0].Length -eq 0) {throw 'Missing recovery copy'}
+              if (!$IsWindows -and (Test-Path $log)) {
+                if (Select-String -Path $log -Quiet -Pattern 'OpenGL') { 'Mac restart used OpenGL' }
+                elseif (Select-String -Path $log -Quiet -Pattern 'Vulkan|Metal') { 'Mac restart used the default renderer' }
+              }
+              'LIVE_INSTALL_OK 0.1.7 launched, retained previous app and created a local recovery copy'
+              Start-Sleep -Seconds 4
+              $boot=Get-Content -LiteralPath $log -Raw
+              $errorsFound=@(Get-Content -LiteralPath $log | Where-Object {$_ -match 'ERROR:|Profile write failed'})
+              # On hosted Windows there is no physical audio device. The normal restart
+              # falls back to dummy audio. Require this exact signature and successful startup.
+              if ($IsWindows -and $boot.Contains('drivers/wasapi/audio_driver_wasapi.cpp') -and
+                  $boot.Contains('All audio drivers failed, falling back to the dummy driver.')) {
+                $errorsFound=@($errorsFound | Where-Object {$_ -notin @(
+                  'ERROR: Condition "hr != ((HRESULT)0x00000000)" is true. Returning: ERR_CANT_OPEN',
+                  'ERROR: WASAPI: init_output_device error.'
+                )})
+                'Hosted Windows has no audio endpoint. Confirmed dummy driver fallback.'
+              }
+              if ($errorsFound.Count) { throw 'Game error on restart' }
+              # Close only the new game launched in this disposable runner. The second
+              # check uses a copy, keeping the installed game free of the UI test driver.
+              $running=@(Get-Process -Name 'Mushroom Hollow' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Resolve-Path "$app/$launcher").Path })
+              if ($running.Count -ne 1) {throw 'Expected one running updated game'}
+              $running[0].Kill()
+              if (!$running[0].WaitForExit(30000)) {throw 'Cannot close updated process'}
+              Check-Progress
+              New-Item -Type Directory "$base/readback" | Out-Null
+              Copy-Item -LiteralPath $app -Destination "$base/readback/$folder" -Recurse
+              $app="$base/readback/$folder"
+            }
+            Run-UI inspect 150
+            Assert-Event 'RESUMED_ARCHER_100'
+            Assert-Event 'SYNCED_UNLINKED_GUEST'
+            Assert-Event 'REMOVED_CONFIRMED'
+            if (Test-Path $login) {throw 'Guest still connected'}
+          } finally {
+            if (Test-Path -LiteralPath $login) {
+              if (!(Test-Path -LiteralPath $signing) -or !(Test-Path -LiteralPath "$data/qa-guest-started")) {throw 'No verified guest to clean up'}
+              if (!$env:HOLLOW_GUEST_KEY) { $env:HOLLOW_GUEST_KEY=(Get-FileHash -LiteralPath $signing).Hash.ToLowerInvariant() }
+              if ((Get-FileHash -LiteralPath $signing).Hash -ne $env:HOLLOW_GUEST_KEY) {throw 'Guest device changed'}
+              Stop-TestCopy
+              Unpack old.zip "$base/cleanup"
+              $app="$base/cleanup/$folder"
+              "[updates]`ncheck_on_startup=false`n[ui]`nadvanced_info=true" | Set-Content "$data/hollow-options.cfg" -Encoding utf8NoBOM
+              Run-UI cleanup 120
+              Assert-Event 'REMOVED_CONFIRMED'
+            }
+            if (Test-Path -LiteralPath $login) {throw 'Guest deletion not confirmed'}
+            $env:HOLLOW_GUEST_KEY=$null
+          }
+          Check-Offline
+          $app="$base/offline/$folder"
+          Open-Game '--headless --quit-after 30'
+          Check-Offline
+          if ($env:TEST_PHASE -eq 'live') {
+            'LIVE_RESTART_OK Installed 0.1.7 and verified the same guest, device, defenses, cache, backups and offline save'
+          } else {
+            'REHEARSAL_OK Verified 0.1.6 and the unchanged 0.1.5 save'
+          }
+          'GUEST_CLEANUP_OK Removed only the unlinked test guest'
