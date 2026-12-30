@@ -12,7 +12,7 @@ on:
         options: [standard, apple27, windows, intel, intel26, apple15, apple26]
         default: standard
 permissions:
-  contents: write
+  contents: read
 jobs:
   verify:
     strategy:

@@ -9,7 +9,7 @@ on:
         default: standard
         options: [standard, apple27, apple15, apple26, windows, intel]
 permissions:
-  contents: write
+  contents: read
 jobs:
   upgrade:
     strategy:
