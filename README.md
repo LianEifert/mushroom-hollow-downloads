@@ -4,10 +4,14 @@ A woodland tower defense game for Windows and macOS. Seven families of defenders
 
 [Official website](https://playmushroomhollow.com/) · [Playtest downloads and release notes](https://github.com/LianEifert/mushroom-hollow-downloads/releases)
 
-Choose the **Windows x64** or **macOS Universal** ZIP under the release’s assets. The automatically generated source archives contain only this public download repository. **Version 0.1.6 needs internet, including for guests.** New accounts and guests start fresh. Link an email before changing devices and verify it for password resets. See the [installation guide](https://playmushroomhollow.com/#install) and [online play notice](https://playmushroomhollow.com/#privacy).
+Choose the **Windows x64** or **macOS Universal** ZIP under the release’s assets. The automatically generated source archives contain only this public download repository. See the [installation guide](https://playmushroomhollow.com/#install) and [online play notice](https://playmushroomhollow.com/#privacy).
 
-Your offline progress stays on your computer. To keep playing it, use [0.1.5](https://github.com/LianEifert/mushroom-hollow-downloads/releases/tag/v0.1.5) in a separate folder and choose **Later** when offered an update.
+**Version 0.1.7 requires internet, including for guests.** Sign in with email, Google or Discord. Before switching devices, link a sign-in under **Menu → Account settings**. Verify your email to enable password resets.
 
-**Ab Version 0.1.6 brauchst du auch als Gast Internet.** Mit einem neuen Konto oder als Gast beginnst du von vorn. Verknüpfe vor einem Gerätewechsel deine E-Mail-Adresse und bestätige sie, damit du dein Passwort zurücksetzen kannst. Deinen Offline-Spielstand kannst du mit [0.1.5](https://github.com/LianEifert/mushroom-hollow-downloads/releases/tag/v0.1.5) in einem eigenen Ordner weiterspielen. Wähle beim Update **Später**.
+If this device has a compatible [0.1.5](https://github.com/LianEifert/mushroom-hollow-downloads/releases/tag/v0.1.5) save, your first new account or guest automatically copies it online once. Signing in to an existing account opens its online progress. The original offline save stays intact. You can still play it in a separate 0.1.5 folder by choosing **Later** when offered an update.
+
+**Version 0.1.7 braucht auch für Gäste eine Internetverbindung.** Melde dich per E-Mail, Google oder Discord an. Verknüpfe vor einem Gerätewechsel unter **Menü → Kontoeinstellungen** eine Anmeldemethode. Bestätige deine E-Mail-Adresse, damit du dein Passwort zurücksetzen kannst.
+
+Ist auf diesem Gerät ein kompatibler Spielstand aus [0.1.5](https://github.com/LianEifert/mushroom-hollow-downloads/releases/tag/v0.1.5) vorhanden, wird er für dein erstes neues Konto oder Gastspiel einmalig online kopiert. Mit einem bestehenden Konto lädst du deinen bisherigen Online-Spielstand. Das Original bleibt erhalten. Öffne 0.1.5 in einem eigenen Ordner und wähle beim Update **Später**, um offline weiterzuspielen.
 
 Built with [Godot Engine](https://godotengine.org/license/).
