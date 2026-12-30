@@ -1,68 +1,184 @@
 name: Check playtest packages
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        type: choice
+        description: Select the standard test set or a single runner
+        options: [standard, windows, intel, apple15, apple26]
+        default: standard
 permissions:
-  contents: read
+  contents: write
 jobs:
   verify:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26, macos-15-intel]
+        os: ${{ fromJSON(inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || inputs.runners == 'apple26' && '["macos-26"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 7
+    timeout-minutes: 8
     steps:
       - name: Fetch and verify the release archive
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-ca0bf0b.zip' } else { 'Mushroom-Hollow-macOS-Universal-ca0bf0b.zip' }
-          $hash = if ($IsWindows) { '881af1201d46f9e8847aa219db583ffd1bff35d2e03ba284d3c34a569b9cf5e6' } else { '16a49be47b7ea6e56362dcdd809e21ce799408c93a3ddab59c7a806dbeaeb8d0' }
-          gh release download v0.1.1 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
+          $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.6.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' }
+          $hash = if ($IsWindows) { 'c45cab6f3e38e2e4fc42b9bdf7d7e28c2659b2628b25dfee4dc353442cf0ce50' } else { 'c4073ab892eeca3a395858bf3cb223a1d3bf172912e2d9c0d0ce2e5233143dd7' }
+          gh release download v0.1.6 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
           if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
-      - name: Launch Windows and check a profile across two sessions
-        if: runner.os == 'Windows'
+      - name: Check a fresh install, device signing, online menu and restart
         shell: pwsh
         run: |
-          Expand-Archive package.zip
-          $app = (Resolve-Path 'package/Mushroom Hollow').Path
-          $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
-          $save = "$data/hollow.mhs"
-          $log = "$data/logs/godot.log"
-          function Invoke-Playtest ([string[]]$Flags) {
-            $p = Start-Process -FilePath "$app/Mushroom Hollow.exe" -WindowStyle Hidden -WorkingDirectory $app -ArgumentList $Flags -PassThru
-            if (!$p.WaitForExit(60000)) { throw 'Game timed out' }
-            Get-Content $log
-            if ($p.ExitCode -or (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log)) { throw 'Launch failed' }
+          $ErrorActionPreference = 'Stop'
+          if ($IsWindows) {
+            Expand-Archive package.zip
+            $app = (Resolve-Path 'package/Mushroom Hollow').Path
+            $launcher = "$app/Mushroom Hollow.exe"
+            $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
+          } else {
+            ditto -x -k package.zip package
+            if ($LASTEXITCODE) { throw 'Failed to unpack' }
+            $app = (Resolve-Path 'package/Mushroom Hollow.app').Path
+            $launcher = "$app/Contents/MacOS/Mushroom Hollow"
+            $data = "$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"
+            uname -m
+            file $launcher
+            codesign --verify --verbose $app
+            if ($LASTEXITCODE) { throw 'App signature failed' }
           }
-          Invoke-Playtest @('--headless','--','--smoke-test')
-          if (!(Select-String -Path $log -Pattern 'HOLLOW_SMOKE_OK' -Quiet) -or (Test-Path $save)) { throw 'Smoke test failed' }
-          Invoke-Playtest @('--headless','--quit-after','20')
-          if (!(Test-Path $save)) { throw 'Save missing' }
-          $key = (Get-FileHash "$save.key").Hash
-          Invoke-Playtest @('--headless','--quit-after','20')
-          if (!(Test-Path $save) -or (Get-FileHash "$save.key").Hash -ne $key) { throw 'Restart lost profile' }
-      - name: Launch macOS and check a profile across two sessions
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          ditto -x -k package.zip package
-          app="package/Mushroom Hollow.app"
-          exe="$app/Contents/MacOS/Mushroom Hollow"
-          test -x "$exe"
-          file "$exe"
-          uname -m
-          codesign --verify --verbose "$app"
-          save="$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow/hollow.mhs"
-          "$exe" --headless -- --smoke-test 2>&1 | tee smoke.log
-          grep -q 'HOLLOW_SMOKE_OK' smoke.log
-          test ! -f "$save"
-          "$exe" --headless --quit-after 20 2>&1 | tee launch.log
-          test -s "$save"
-          test -s "$save.key"
-          cp "$save.key" "$RUNNER_TEMP/check.key"
-          "$exe" --headless --quit-after 20 2>&1 | tee restart.log
-          test -s "$save"
-          cmp "$save.key" "$RUNNER_TEMP/check.key"
-          if grep -E 'ERROR:|Profile write failed' smoke.log launch.log restart.log; then exit 1; fi
+          $cache = "$data/online.mhs"
+          $device = "$data/hollow.mhs.cloud"
+          $log = "$data/logs/godot.log"
+          if (Test-Path $data) { throw 'Only run on disposable clean runners' }
+          function Invoke-Playtest ($flags, $marker) {
+            $options = @{FilePath=$launcher; WorkingDirectory=$app; ArgumentList=$flags; PassThru=$true}
+            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            $p = Start-Process @options
+            if (!$p.WaitForExit(90000)) { throw 'Game timed out' }
+            Get-Content $log | Select-String 'HOLLOW_|Vulkan|OpenGL|Direct3D|Metal|ERROR:|WARNING:'
+            if ($p.ExitCode -or (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log)) { throw 'Launch failed' }
+            if ($marker -and !(Select-String -Path $log -Pattern $marker -Quiet)) {throw "Missing $marker"}
+          }
+          Invoke-Playtest '--headless -- --smoke-test' 'HOLLOW_SMOKE_OK'
+          if (Test-Path $cache) { throw 'Unexpected profile in smoke test' }
+          Invoke-Playtest '--headless --quit-after 30' ''
+          $first = (Get-FileHash $cache).Hash
+          $key = (Get-FileHash "$cache.key").Hash
+          $hook = "$pwd/welcome.gd".Replace('\','/')
+          @'
+          extends Node
+
+          # Autoload for disposable 0.1.6 release checks. Never submit a form, send
+          # a message, start a guest, or touch an existing online device login.
+          func visible_controls(type):
+              var result = []
+              for node in get_tree().root.find_children("*", type, true, false):
+                  if node.is_visible_in_tree():
+                      result.append(node)
+              return result
+
+          func button(title):
+              for control in visible_controls("Button"):
+                  if control.text.strip_edges() == title:
+                      return control
+              return null
+
+          func label(title):
+              for control in visible_controls("Label"):
+                  if control.text.strip_edges() == title:
+                      return true
+              return false
+
+          func public_only():
+              for title in ["Continue with…", "Email and password", "Facebook", "Google", "Discord", "Microsoft", "Apple", "GitHub", "Menu", "Settings", "Start wave"]:
+                  if button(title) != null or label(title):
+                      return false
+              return true
+
+          func welcome():
+              if not public_only() or button("Back") != null or not visible_controls("LineEdit").is_empty():
+                  return false
+              for title in ["Sign in", "Sign up", "Continue without an account"]:
+                  var item = button(title)
+                  if item == null or item.disabled:
+                      return false
+              return label("You need internet to play. We save your progress online.") and label("New accounts and guests start fresh. Your 0.1.5 save stays offline.")
+
+          func form(title, submit, count):
+              var fields = visible_controls("LineEdit")
+              var action = button(submit)
+              var back = button("Back")
+              if fields.size() != count or action == null or not action.disabled or back == null or back.disabled:
+                  return false
+              for i in range(count):
+                  if not fields[i].text.is_empty() or fields[i].secret != (i > 0):
+                      return false
+              return public_only() and label(title) and label("Email address")
+
+          func visit(title, heading):
+              var action = button(title)
+              if action == null or action.disabled:
+                  return false
+              action.pressed.emit()
+              for i in range(150):
+                  await get_tree().create_timer(0.1).timeout
+                  if label(heading):
+                      return public_only()
+              return false
+
+          func stop_check(reason):
+              print("HOLLOW_WELCOME_FAIL ", reason)
+              get_tree().quit(1)
+
+          func _ready():
+              var hosted = OS.get_environment("GITHUB_ACTIONS") == "true" and OS.get_environment("RUNNER_ENVIRONMENT") == "github-hosted"
+              if not hosted and not OS.get_user_data_dir().get_file().begins_with("HollowWelcome016-"):
+                  return stop_check("requires an isolated profile")
+              if FileAccess.file_exists("user://hollow.mhs.cloud"):
+                  return stop_check("device already connected")
+              if ProjectSettings.get_setting("application/config/version", "") != "0.1.6":
+                  return stop_check("wrong release")
+              await get_tree().create_timer(1.2).timeout
+              if not welcome():
+                  return stop_check("welcome or offline-save notice")
+              # Settings and Cancel must not dismiss the online gate.
+              for key in [KEY_O, KEY_ESCAPE]:
+                  for down in [true, false]:
+                      var e = InputEventKey.new()
+                      e.keycode = key
+                      e.pressed = down
+                      get_viewport().push_input(e, true)
+                  await get_tree().process_frame
+                  if not welcome():
+                      return stop_check("navigation escaped welcome")
+              if not await visit("Sign in", "Sign in with email") or not form("Sign in with email", "Sign in", 2):
+                  return stop_check("email sign-in")
+              if not await visit("Forgot password?", "Reset password") or not form("Reset password", "Send code", 1):
+                  return stop_check("password recovery")
+              if not await visit("Back", "Sign in with email") or not await visit("Back", "Play online") or not welcome():
+                  return stop_check("return from recovery")
+              if not await visit("Sign up", "Create account") or not form("Create account", "Create account", 3):
+                  return stop_check("email registration")
+              if not await visit("Back", "Play online") or not welcome():
+                  return stop_check("return from registration")
+              if FileAccess.file_exists("user://hollow.mhs.cloud"):
+                  return stop_check("unexpected account connection")
+              print("HOLLOW_WELCOME_OK 0.1.6 online gate, public email login, recovery and registration")
+              get_tree().quit()
+          '@ | Set-Content -LiteralPath $hook -Encoding utf8NoBOM
+          $cfg = "[autoload]`nWelcomeCheck=`"*$hook`"`n"
+          $cfg | Set-Content "$(Split-Path $launcher)/override.cfg" -Encoding utf8NoBOM
+          $flags='--windowed --resolution 1100x700 --audio-driver Dummy --max-fps 30'
+          if (!$IsWindows) {
+            $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM
+            $flags += ' --rendering-method gl_compatibility --rendering-driver opengl3'
+          }
+          foreach ($attempt in 1..2) {
+            Invoke-Playtest $flags 'HOLLOW_WELCOME_OK 0.1.6'
+            if ((Test-Path $device) -or (Test-Path "$data/hollow.mhs")) { throw 'Unexpected login or offline save' }
+            if ((Get-FileHash "$cache.key").Hash -ne $key -or (Get-FileHash $cache).Hash -ne $first) { throw 'Idle cache changed' }
+            $signing = (Get-FileHash "$device.signing").Hash
+            if ($attempt -eq 1) { $initial = $signing } elseif ($initial -ne $signing) { throw 'Device key changed' }
+          }
+          'Clean start, sign-in forms, signed recovery availability and key reuse passed.'
