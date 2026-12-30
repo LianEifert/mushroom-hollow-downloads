@@ -28,7 +28,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.6.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' }
-          $hash = if ($IsWindows) { '9397c293918fe74cb1cf6a15c43b88d08faa4ee236f880cd651d59e5f038719a' } else { '79f1ba5b2c601fdad990bbfd5075cd526a7ee63de2ec18d144f1e3c1ebe86f49' }
+          $hash = if ($IsWindows) { '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' } else { '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' }
           gh release download v0.1.6 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
           if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
       - name: Check a fresh install, device signing, online menu and restart
@@ -68,6 +68,12 @@ jobs:
             if ($p.ExitCode -or (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log)) { throw 'Launch failed' }
             if ($marker -and !(Select-String -Path $log -Pattern $marker -Quiet)) {throw "Missing $marker"}
           }
+          # No parent PID. Only take the helper exit path, before any UI or profile.
+          Invoke-Playtest '--headless -- --hollow-install' ''
+          if ((Test-Path $cache) -or (Select-String -Path $log -Pattern 'leaked|Leaked instance:|Orphan StringName: Confirmation' -Quiet)) {
+            throw 'Installer created a profile or left Godot resources at shutdown'
+          }
+          'Installer early exit clean'
           Invoke-Playtest '--headless -- --smoke-test' 'HOLLOW_SMOKE_OK'
           if (Test-Path $cache) { throw 'Unexpected profile in smoke test' }
           Invoke-Playtest '--headless --quit-after 30' ''
