@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: standard
-        options: [standard, windows, macs, intel, intel26, apple15, apple26]
+        options: [standard, apple27, windows, macs, intel, intel26, apple15, apple26]
       phase:
         type: choice
         description: Exercise the current client or install the live update
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'macs' && '["macos-15", "macos-15-intel"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'macs' && '["macos-15", "macos-15-intel"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple27' && '["xcode-27"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
