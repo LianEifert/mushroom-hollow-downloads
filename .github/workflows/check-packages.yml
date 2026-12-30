@@ -56,11 +56,15 @@ jobs:
           $log = "$data/logs/godot.log"
           if (Test-Path $data) { throw 'Only run on disposable clean runners' }
           function Invoke-Playtest ($flags, $marker) {
+            if ($IsMacOS) { $flags = '--verbose ' + $flags }
             $options = @{FilePath=$launcher; WorkingDirectory=$app; ArgumentList=$flags; PassThru=$true}
             if ($IsWindows) { $options.WindowStyle='Hidden' }
             $p = Start-Process @options
             if (!$p.WaitForExit(90000)) { throw 'Game timed out' }
-            Get-Content $log | Select-String 'HOLLOW_|Vulkan|OpenGL|Direct3D|Metal|ERROR:|WARNING:'
+            Get-Content $log | Select-String '^HOLLOW_|^EXIT_|^Vulkan|^OpenGL|^Direct3D|^Metal|^ERROR:|^WARNING:'
+            Get-Content $log | ForEach-Object {
+              if ($_ -match 'Leaked instance:\s*([a-zA-Z_0-9]+)') { "Exit object type $($Matches[1])" }
+            }
             if ($p.ExitCode -or (Select-String -Quiet -Pattern 'ERROR:|Profile write failed' -Path $log)) { throw 'Launch failed' }
             if ($marker -and !(Select-String -Path $log -Pattern $marker -Quiet)) {throw "Missing $marker"}
           }
@@ -169,7 +173,12 @@ jobs:
               if FileAccess.file_exists("user://hollow.mhs.cloud"):
                   return stop_check("unexpected account connection")
               print("HOLLOW_WELCOME_OK 0.1.6 online gate, public email login, recovery and registration")
-              get_tree().quit()
+              if OS.get_environment("HOLLOW_EXIT") == "close":
+                  print("EXIT_NORMAL")
+                  get_tree().root.close_requested.emit()
+              else:
+                  print("EXIT_DIRECT")
+                  get_tree().quit()
           '@ | Set-Content -LiteralPath $hook -Encoding utf8NoBOM
           $cfg = "[autoload]`nWelcomeCheck=`"*$hook`"`n"
           $cfg | Set-Content "$(Split-Path $launcher)/override.cfg" -Encoding utf8NoBOM
@@ -179,6 +188,7 @@ jobs:
             $flags += ' --rendering-method gl_compatibility --rendering-driver opengl3'
           }
           foreach ($attempt in 1..2) {
+            $env:HOLLOW_EXIT = if ($attempt -eq 1) {"direct"} else {"close"}
             Invoke-Playtest $flags 'HOLLOW_WELCOME_OK 0.1.6'
             if ((Test-Path $device) -or (Test-Path "$data/hollow.mhs")) { throw 'Unexpected login or offline save' }
             if ((Get-FileHash "$cache.key").Hash -ne $key -or (Get-FileHash $cache).Hash -ne $first) { throw 'Idle cache changed' }
