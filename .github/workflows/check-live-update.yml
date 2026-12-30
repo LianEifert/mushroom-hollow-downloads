@@ -347,6 +347,7 @@ jobs:
           }
           function Check-Progress {
             Check-Offline
+            if (Test-Path "$data/imported-0.1.5") { throw 'Existing online profile consumed an offline save' }
             foreach ($file in $onlineHashes.Keys) {
               if ((Get-FileHash -LiteralPath $file).Hash -ne $onlineHashes[$file]) {throw 'Online save, key or backup changed'}
             }

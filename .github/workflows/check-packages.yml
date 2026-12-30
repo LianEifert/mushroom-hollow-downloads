@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.7.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' }
-          $hash = if ($IsWindows) { '030456e3ce6adfca3ff6cf792ddddb9e0dbd5dbe0320a5c29ba300480147f10b' } else { 'c2f9d7d16a46e7d3b0765afb6a0e2f8ce4e32b7ba02f33c734dbffdaeb6e3d43' }
+          $hash = if ($IsWindows) { 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' } else { 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' }
           gh release download v0.1.7 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
           if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
       - name: Check a fresh install, device signing, online menu and restart
@@ -120,7 +120,7 @@ jobs:
                   var item = button(title)
                   if item == null or item.disabled:
                       return false
-              return label("You need internet to play. We save your progress online.") and label("New accounts and guests start fresh. Your 0.1.5 save stays offline.")
+              return label("You need internet to play. We save your progress online.") and label("New accounts and guests start fresh.")
 
           func form(title, submit, count):
               var fields = visible_controls("LineEdit")

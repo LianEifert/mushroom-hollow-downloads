@@ -32,11 +32,11 @@ jobs:
           if ($IsWindows) {
             Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
             Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
-            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' '030456e3ce6adfca3ff6cf792ddddb9e0dbd5dbe0320a5c29ba300480147f10b' new.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' new.zip
           } else {
             Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
             Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' old.zip
-            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' 'c2f9d7d16a46e7d3b0765afb6a0e2f8ce4e32b7ba02f33c734dbffdaeb6e3d43' new.zip
+            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' new.zip
           }
       - name: Probe automatic rollback and upgrade a 0.1.6 install alongside a 0.1.5 save
         shell: pwsh
@@ -98,7 +98,7 @@ jobs:
             foreach ($file in $protected.Keys) {
               if ((Get-FileHash -LiteralPath $file).Hash -ne $protected[$file]) { throw 'The offline save, key or backup changed' }
             }
-            if (Test-Path "$offline.cloud") {throw 'Unexpected automatic login'}
+            if ((Test-Path "$offline.cloud") -or (Test-Path "$data/imported-0.1.5")) {throw 'Unexpected automatic login or offline copy'}
             if ((Get-FileHash $save).Hash -ne $first -or (Get-FileHash "$save.key").Hash -ne $key -or (Get-FileHash "$save.bak").Hash -ne $bak) { throw 'The profile, key or backup changed' }
           }
           $dll="$resources/Tower Defense.dll"
@@ -110,7 +110,7 @@ jobs:
             Copy-Item new.zip "$work/release.zip"
             Unpack new.zip "$work/helper"
             $target=(Get-FileHash "$work/helper/$folder/$dll").Hash
-            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjciLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYxODA5LCJTaGEyNTYiOiIwMzA0NTZlM2NlNmFkZmNhM2ZmNmNmNzkyZGRkZGI5ZTBkYmQ1ZGJlMDMyMGE1YzI5YmEzMDA0ODAxNDdmMTBiIn0sIk1hY09TIjp7IlNpemUiOjEzMTY0OTI5OSwiU2hhMjU2IjoiYzJmOWQ3ZDE2YTQ2ZTdkM2IwNzY1YWZiNmEwZTJmOGNlNGUzMmI3YmEwMmYzM2M3MzRkYmZmZGFlYjZlM2Q0MyJ9fQ==","Signature":"d+WAqjwzLefL3N1QaiynEHgpQmliQzDL+vLGt7N9OKcRg5KLdmqxzfebY3OYgy2cJEW68NvfxOeZUPoDtp/atA=="}')
+            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjciLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYzNzU1LCJTaGEyNTYiOiJlODI5ZjRiNzZlMGQ4YmIxOWIwZGE4NGI1NDE4MDljYzliMDU0YjNjZDhhNjMyMzk1M2RkY2U2NzI1NWMwYzZhIn0sIk1hY09TIjp7IlNpemUiOjEzMTY1MzA0MSwiU2hhMjU2IjoiZmRkNTBhN2QxZGM5ZTExNjAwZmZlYjhjMzE0NjY0ZTBlZjhlZTEzZTdlMWFkYWEzOTk5NzcyYzFjNGE0NzhjMCJ9fQ==","Signature":"7mDFgdzJ5yH+zuikBjvva6pcJjU5FxkPJaX8ZVv/0E8CSPPbEK6SzyXuY4TYCDFbFfa2mhC8YemT6ZUAOMSNuA=="}')
             [IO.File]::WriteAllText("$work/original",$original)
             $stub = 'while (!(Test-Path -LiteralPath $args[0])) {Start-Sleep -Milliseconds 100}'
             Set-Content -LiteralPath "$work/wait.ps1" -Value $stub
