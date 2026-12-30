@@ -331,7 +331,16 @@ jobs:
               if OS.get_user_data_dir().simplify_path() != user_path or user_path.get_file() != "Mushroom Hollow":
                   return fail("wrong isolated profile")
               var expected = "0.1.5" if stage in ["earn", "offline"] else "0.1.7"
-              if ProjectSettings.get_setting("application/config/version", "") != expected:
+              if OS.get_name() == "macOS" and expected == "0.1.5":
+                  # The published 0.1.5 Mac pack lacks application/config/version.
+                  # Pin its exact game pack and signed 0.1.5 build 6 bundle metadata.
+                  var contents = OS.get_executable_path().get_base_dir().get_base_dir()
+                  if FileAccess.get_sha256(contents.path_join("Info.plist")) != "f61b06ce7d1a3b1714784d61ce6a5976099a0b753e88197bccb9513256964e34":
+                      return fail("wrong offline Mac bundle")
+                  if FileAccess.get_sha256(contents.path_join("Resources/Mushroom Hollow.pck")) != "60852b3f943c11c586d72e8b736874d1603905ef42eba4315c5a02e18581876a":
+                      return fail("wrong offline Mac pack")
+                  mark("MAC_015_BUILD_6_VERIFIED")
+              elif ProjectSettings.get_setting("application/config/version", "") != expected:
                   return fail("unexpected version")
               await get_tree().create_timer(1.0).timeout
               match stage:
