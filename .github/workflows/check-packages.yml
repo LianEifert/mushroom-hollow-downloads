@@ -9,7 +9,7 @@ on:
       runners:
         type: choice
         description: Select the standard test set or a single runner
-        options: [standard, windows, intel, apple15, apple26]
+        options: [standard, windows, intel, intel26, apple15, apple26]
         default: standard
 permissions:
   contents: write
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || inputs.runners == 'apple26' && '["macos-26"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || inputs.runners == 'apple26' && '["macos-26"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
