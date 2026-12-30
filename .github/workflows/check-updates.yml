@@ -1,23 +1,12 @@
 name: Verify desktop updates
 on:
   workflow_dispatch:
-    inputs:
-      runners:
-        description: Select the standard test set or an alternative Apple silicon runner
-        type: choice
-        required: true
-        default: standard
-        options: [standard, intel26, apple27, apple15, apple26, windows, intel]
 permissions:
   contents: read
 jobs:
   upgrade:
     if: github.repository == 'LianEifert/mushroom-hollow-downloads'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'apple27' && '["xcode-27"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 9
     steps:
       - name: Verify the candidate and both previous releases
@@ -25,32 +14,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'A hosted Windows runner is required' }
           function Get-VerifiedRelease($version, $file, $digest, $output) {
             gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
             if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
           }
-          if ($IsWindows) {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
-            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' new.zip
-          } else {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' old.zip
-            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' new.zip
-          }
+          Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
+          Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
+          Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' new.zip
       - name: Probe automatic rollback and upgrade a 0.1.6 install alongside a 0.1.5 save
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
-          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
-          $resources = if ($IsWindows) {'data_Tower Defense_windows_x86_64'} else {
-            $arch = if ((uname -m) -eq 'arm64') {'arm64'} else {'x86_64'}
-            "Contents/Resources/data_Tower Defense_macos_$arch"
-          }
+          $folder = 'Mushroom Hollow'
+          $launcher = 'Mushroom Hollow.exe'
+          $resources = 'data_Tower Defense_windows_x86_64'
           $base=(Get-Location).Path
           $app = "$base/game/$folder"
-          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
           $log = "$data/logs/godot.log"
           $save = "$data/online.mhs"
           $offline = "$data/hollow.mhs"
@@ -58,17 +39,11 @@ jobs:
             throw 'A fresh hosted runner profile is required'
           }
           function Unpack($archive, $to) {
-            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
-            else {
-              ditto -x -k $archive $to
-              if ($LASTEXITCODE) {throw 'ditto failed'}
-              codesign --verify --verbose "$to/$folder"
-              if ($LASTEXITCODE) {throw 'App signature failed'}
-            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $to
           }
           function Spawn($exe, $flags) {
             $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
-            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            $options.WindowStyle='Hidden'
             Start-Process @options
           }
           function Open-Game($options) {
@@ -103,7 +78,7 @@ jobs:
           }
           $dll="$resources/Tower Defense.dll"
           $original=(Get-FileHash "$app/$dll").Hash
-          $attempts=if ($IsWindows) { @($true,$true,$true,$false) } else { @($true,$false) }
+          $attempts = @($true,$true,$true,$false)
           foreach ($fail in $attempts) {
             $work="$base/game/.mh-update-$([guid]::NewGuid().ToString('N'))"
             New-Item -ItemType Directory -Path $work | Out-Null

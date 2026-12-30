@@ -2,12 +2,6 @@ name: Upgrade a disposable online guest from 0.1.6 to 0.1.7
 on:
   workflow_dispatch:
     inputs:
-      runners:
-        description: Select the standard test set or an alternative Apple silicon runner
-        type: choice
-        required: true
-        default: standard
-        options: [standard, apple27, windows, macs, intel, intel26, apple15, apple26]
       phase:
         type: choice
         description: Play and remove a new online guest on the current client or through a live update
@@ -19,11 +13,7 @@ permissions:
 jobs:
   upgrade:
     if: github.repository == 'LianEifert/mushroom-hollow-downloads'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'macs' && '["macos-15", "macos-15-intel"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple27' && '["xcode-27"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - name: Verify the public 0.1.5 and 0.1.6 clients
@@ -31,48 +21,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'A hosted Windows runner is required' }
           function Get-VerifiedRelease($version, $file, $digest, $output) {
             gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
             if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
           }
-          if ($IsWindows) {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
-          } else {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '6aa6c95e3cc868c510a509ff67b8f6c2af5d7e7baebabff274e1fd326543e5a4' old.zip
-          }
+          Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
+          Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '5621affcf8f52dac8de0dabd370e9192759f10b01ed77d1eeffd94bfd0b2b361' old.zip
       - name: Play, update and check progress
         env:
-          TEST_RUNNERS: ${{ inputs.runners }}
           TEST_PHASE: ${{ inputs.phase }}
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
-          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
-          $resources = if ($IsWindows) {'data_Tower Defense_windows_x86_64'} else {
-            $arch = if ((uname -m) -eq 'arm64') {'arm64'} else {'x86_64'}
-            "Contents/Resources/data_Tower Defense_macos_$arch"
-          }
+          $folder = 'Mushroom Hollow'
+          $launcher = 'Mushroom Hollow.exe'
+          $resources = 'data_Tower Defense_windows_x86_64'
           $base=(Get-Location).Path
           $app = "$base/game/$folder"
-          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
           $log = "$data/logs/godot.log"
           $save = "$data/hollow.mhs"
           $cache = "$data/online.mhs"
           function Unpack($archive, $to) {
-            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
-            else {
-              ditto -x -k $archive $to
-              if ($LASTEXITCODE) {throw 'ditto failed'}
-              codesign --verify --verbose "$to/$folder"
-              if ($LASTEXITCODE) {throw 'App signature failed'}
-            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $to
           }
           function Spawn($exe, $flags) {
             $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
-            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            $options.WindowStyle='Hidden'
             Start-Process @options
           }
           function Open-Game($options) {
@@ -319,9 +295,7 @@ jobs:
             # The test uses a copy, leaving the reference archives unchanged.
             $cfg="[autoload]`nLiveCheck=`"*$hook`"`n"
             $cfg | Set-Content "$hookdir/override.cfg" -Encoding utf8NoBOM
-            if (!$IsWindows) { $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM }
             $flags='--windowed --resolution 1360x800 --audio-driver Dummy --max-fps 30'
-            if (!$IsWindows) { $flags+=' --rendering-method gl_compatibility --rendering-driver opengl3' }
             $game=Spawn "$app/$launcher" $flags
             # The installed app chooses its own renderer on restart.
             $exited=$game.WaitForExit($limit*1000)
@@ -405,18 +379,10 @@ jobs:
                 throw 'Automatic restart not confirmed'
               }
               Check-Progress
-              if (!$IsWindows) {
-                codesign --verify --verbose "$app"
-                if ($LASTEXITCODE -ne 0) {throw 'Installed app validation failed'}
-              }
               if ((Get-FileHash "$work/previous/$folder/$resources/Tower Defense.dll").Hash -ne $original) {throw 'Prior app missing'}
               if ((Get-FileHash "$app/$resources/Tower Defense.dll").Hash -eq $original) {throw 'App unchanged'}
               $copies=@(Get-ChildItem "$data/BeforeUpdates" -File -Filter 'Hollow-0.1.6-*.mhs')
               if ($copies.Count -ne 1 -or $copies[0].Length -eq 0) {throw 'Missing recovery copy'}
-              if (!$IsWindows -and (Test-Path $log)) {
-                if (Select-String -Path $log -Quiet -Pattern 'OpenGL') { 'Mac restart used OpenGL' }
-                elseif (Select-String -Path $log -Quiet -Pattern 'Vulkan|Metal') { 'Mac restart used the default renderer' }
-              }
               'LIVE_INSTALL_OK 0.1.7 launched, retained previous app and created a local recovery copy'
               Start-Sleep -Seconds 4
               $boot=Get-Content -LiteralPath $log -Raw

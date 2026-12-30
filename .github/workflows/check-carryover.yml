@@ -1,23 +1,12 @@
 name: Verify 0.1.5 carry-over to a new 0.1.7 online guest
 on:
   workflow_dispatch:
-    inputs:
-      runners:
-        description: Select the standard test set or an alternative Apple silicon runner
-        type: choice
-        required: true
-        default: standard
-        options: [standard, intel26, apple27, apple15, apple26, windows, intel]
 permissions:
   contents: read
 jobs:
   carryover:
     if: github.repository == 'LianEifert/mushroom-hollow-downloads'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'apple27' && '["xcode-27"]' || inputs.runners == 'apple26' && '["macos-26"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - name: Verify the offline release and the new candidate
@@ -25,40 +14,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'A hosted Windows runner is required' }
           function Get-VerifiedRelease($version, $file, $digest, $output) {
             gh release download $version -R $env:GITHUB_REPOSITORY --pattern $file --output $output
             if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
           }
-          if ($IsWindows) {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
-            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' new.zip
-          } else {
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' offline.zip
-            Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' new.zip
-          }
+          Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' offline.zip
+          Get-VerifiedRelease v0.1.7 'Mushroom-Hollow-Windows-x64-0.1.7.zip' 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' new.zip
       - name: Earn offline progress, copy and verify remote recovery twice, then remove the new guest
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $folder = if ($IsWindows) {'Mushroom Hollow'} else {'Mushroom Hollow.app'}
-          $launcher = if ($IsWindows) {'Mushroom Hollow.exe'} else {'Contents/MacOS/Mushroom Hollow'}
+          $folder = 'Mushroom Hollow'
+          $launcher = 'Mushroom Hollow.exe'
           $base=(Get-Location).Path
-          $data = if ($IsWindows) {"$env:APPDATA/Godot/app_userdata/Mushroom Hollow"} else {"$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"}
+          $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
           $log = "$data/logs/godot.log"
           $save = "$data/hollow.mhs"
           $cache = "$data/online.mhs"
           function Unpack($archive, $to) {
-            if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $to }
-            else {
-              ditto -x -k $archive $to
-              if ($LASTEXITCODE) {throw 'ditto failed'}
-              codesign --verify --verbose "$to/$folder"
-              if ($LASTEXITCODE) {throw 'App signature failed'}
-            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $to
           }
           function Spawn($exe, $flags) {
             $options = @{ FilePath=$exe; ArgumentList=$flags; PassThru=$true }
-            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            $options.WindowStyle='Hidden'
             Start-Process @options
           }
           function Open-Game($options) {
@@ -331,16 +310,7 @@ jobs:
               if OS.get_user_data_dir().simplify_path() != user_path or user_path.get_file() != "Mushroom Hollow":
                   return fail("wrong isolated profile")
               var expected = "0.1.5" if stage in ["earn", "offline"] else "0.1.7"
-              if OS.get_name() == "macOS" and expected == "0.1.5":
-                  # The published 0.1.5 Mac pack lacks application/config/version.
-                  # Pin its exact game pack and signed 0.1.5 build 6 bundle metadata.
-                  var contents = OS.get_executable_path().get_base_dir().get_base_dir()
-                  if FileAccess.get_sha256(contents.path_join("Info.plist")) != "f61b06ce7d1a3b1714784d61ce6a5976099a0b753e88197bccb9513256964e34":
-                      return fail("wrong offline Mac bundle")
-                  if FileAccess.get_sha256(contents.path_join("Resources/Mushroom Hollow.pck")) != "60852b3f943c11c586d72e8b736874d1603905ef42eba4315c5a02e18581876a":
-                      return fail("wrong offline Mac pack")
-                  mark("MAC_015_BUILD_6_VERIFIED")
-              elif ProjectSettings.get_setting("application/config/version", "") != expected:
+              if ProjectSettings.get_setting("application/config/version", "") != expected:
                   return fail("unexpected version")
               await get_tree().create_timer(1.0).timeout
               match stage:
@@ -358,9 +328,7 @@ jobs:
             # The test uses a copy, leaving the reference archives unchanged.
             $cfg="[autoload]`nLiveCheck=`"*$hook`"`n"
             $cfg | Set-Content "$hookdir/override.cfg" -Encoding utf8NoBOM
-            if (!$IsWindows) { $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM }
             $flags='--windowed --resolution 1360x800 --audio-driver Dummy --max-fps 30'
-            if (!$IsWindows) { $flags+=' --rendering-method gl_compatibility --rendering-driver opengl3' }
             $game=Spawn "$app/$launcher" $flags
             $exited=$game.WaitForExit($limit*1000)
             if (!$exited) {

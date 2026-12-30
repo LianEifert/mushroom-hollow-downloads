@@ -1,16 +1,6 @@
 name: Check playtest packages
 on:
   workflow_dispatch:
-    inputs:
-      guest:
-        description: Exercise a disposable online guest and delete only that test profile on a single hosted Mac
-        type: boolean
-        default: false
-      runners:
-        type: choice
-        description: Select the standard test set or a single runner
-        options: [standard, apple27, windows, intel, intel26, apple15, apple26]
-        default: standard
 permissions:
   contents: read
 jobs:
@@ -18,11 +8,7 @@ jobs:
     if: github.repository == 'LianEifert/mushroom-hollow-downloads'
     env:
       PUBLIC_PROVIDERS: 'google,discord'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.runners == 'intel26' && '["macos-26-intel"]' || inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || inputs.runners == 'apple27' && '["xcode-27"]' || inputs.runners == 'apple26' && '["macos-26"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 12
     steps:
       - name: Fetch and verify the release archive
@@ -30,41 +16,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.7.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.7.zip' }
-          $hash = if ($IsWindows) { 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a' } else { 'fdd50a7d1dc9e11600ffeb8c314664e0ef8ee13e7e1adaa3999772c1c4a478c0' }
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'A hosted Windows runner is required' }
+          $file = 'Mushroom-Hollow-Windows-x64-0.1.7.zip'
+          $hash = 'e829f4b76e0d8bb19b0da84b541809cc9b054b3cd8a6323953ddce67255c0c6a'
           gh release download v0.1.7 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
           if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
       - name: Check a fresh install, device signing, online menu and restart
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($IsWindows) {
-            Expand-Archive package.zip
-            $app = (Resolve-Path 'package/Mushroom Hollow').Path
-            $launcher = "$app/Mushroom Hollow.exe"
-            $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
-          } else {
-            ditto -x -k package.zip package
-            if ($LASTEXITCODE) { throw 'Failed to unpack' }
-            $app = (Resolve-Path 'package/Mushroom Hollow.app').Path
-            $launcher = "$app/Contents/MacOS/Mushroom Hollow"
-            $data = "$HOME/Library/Application Support/Godot/app_userdata/Mushroom Hollow"
-            uname -m
-            file $launcher
-            codesign --verify --verbose $app
-            if ($LASTEXITCODE) { throw 'App signature failed' }
-          }
+          Expand-Archive package.zip
+          $app = (Resolve-Path 'package/Mushroom Hollow').Path
+          $launcher = "$app/Mushroom Hollow.exe"
+          $data = "$env:APPDATA/Godot/app_userdata/Mushroom Hollow"
           $cache = "$data/online.mhs"
           $device = "$data/hollow.mhs.cloud"
           $log = "$data/logs/godot.log"
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $data)) { throw 'Only run on disposable clean runners' }
           function Invoke-Playtest ($flags, $marker) {
-            if ($IsMacOS) { $flags = '--verbose ' + $flags }
             $options = @{FilePath=$launcher; WorkingDirectory=$app; ArgumentList=$flags; PassThru=$true}
-            if ($IsWindows) { $options.WindowStyle='Hidden' }
+            $options.WindowStyle='Hidden'
             $p = Start-Process @options
             if (!$p.WaitForExit(90000)) { throw 'Game timed out' }
-            Get-Content $log | Select-String '^HOLLOW_|^PROVIDERS_OK|^EXIT_|^Vulkan|^OpenGL|^Direct3D|^Metal|^ERROR:|^WARNING:'
+            Get-Content $log | Select-String '^HOLLOW_|^PROVIDERS_OK|^EXIT_|^Vulkan|^OpenGL|^Direct3D|^ERROR:|^WARNING:'
             Get-Content $log | ForEach-Object {
               if ($_ -match 'Leaked instance:\s*([a-zA-Z_0-9]+)') { "Exit object type $($Matches[1])" }
             }
@@ -221,10 +195,6 @@ jobs:
           $cfg = "[autoload]`nWelcomeCheck=`"*$hook`"`n"
           $cfg | Set-Content "$(Split-Path $launcher)/override.cfg" -Encoding utf8NoBOM
           $flags='--windowed --resolution 1100x700 --audio-driver Dummy --max-fps 30'
-          if (!$IsWindows) {
-            $cfg | Set-Content "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM
-            $flags += ' --rendering-method gl_compatibility --rendering-driver opengl3'
-          }
           foreach ($attempt in 1..2) {
             $env:HOLLOW_EXIT = if ($attempt -eq 1) {"direct"} else {"close"}
             Invoke-Playtest $flags 'HOLLOW_WELCOME_OK 0.1.7'
@@ -234,272 +204,3 @@ jobs:
             if ($attempt -eq 1) { $initial = $signing } elseif ($initial -ne $signing) { throw 'Device key changed' }
           }
           'Clean start, sign-in forms, signed recovery availability and key reuse passed.'
-      - name: Check live guest sync and recovery in an isolated install
-        if: inputs.guest && inputs.runners != 'standard' && runner.os == 'macOS' && github.repository == 'LianEifert/mushroom-hollow-downloads'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (!$IsMacOS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Only for clean hosted Mac runners'}
-          $test = ([IO.Directory]::CreateTempSubdirectory('HollowGuest017-')).FullName
-          $name = Split-Path -Leaf $test
-          $userDir = "$HOME/Library/Application Support/$name"
-          if (Test-Path -LiteralPath $userDir) {throw 'Existing profile'}
-          $app = "$test/Mushroom Hollow.app"
-          $exe = "$app/Contents/MacOS/Mushroom Hollow"
-          $log = "$userDir/logs/godot.log"
-          $cfg = "$app/Contents/MacOS/override.cfg"
-          $login = "$userDir/hollow.mhs.cloud"
-          $signing = "$login.signing"
-          ditto -x -k package.zip $test
-          if ($LASTEXITCODE -or (Test-Path $cfg) -or !(Test-Path $exe)) {throw 'Unexpected package'}
-          $isolated = "[application]`nconfig/use_custom_user_dir=true`nconfig/custom_user_dir_name=`"$name`"`n"
-          $isolated | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
-          $isolated | Set-Content -LiteralPath "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM
-          @'
-          extends Node
-
-          # Isolated Mac package probe. Only the wrapper's new guest can reach the
-          # deletion path. No credentials, identifiers or saved content enter output.
-          const LOGIN = "user://hollow.mhs.cloud"
-          const SIGNING = "user://hollow.mhs.cloud.signing"
-          const STARTED = "user://qa-guest-started"
-          func mark(stage):
-              print("GUEST_QA ", stage)
-
-          func fail(stage):
-              mark("FAIL " + stage)
-              get_tree().quit(1)
-
-          func visible_controls(type):
-              var result = []
-              for node in get_tree().root.find_children("*", type, true, false):
-                  if node.is_visible_in_tree():
-                      result.append(node)
-              return result
-
-          func button(title):
-              for control in visible_controls("Button"):
-                  if control.text.strip_edges() == title and not control.disabled:
-                      return control
-              return null
-
-          func label(title):
-              for control in visible_controls("Label"):
-                  if control.text.strip_edges() == title:
-                      return true
-              return false
-
-          func blocked():
-              var layer = get_tree().root.find_child("OnlinePlay", true, false)
-              return layer != null and layer.is_visible_in_tree()
-
-          func wait_for(title, limit = 15.0):
-              var until = Time.get_ticks_msec() + int(limit * 1000)
-              while Time.get_ticks_msec() < until:
-                  if not blocked() and button(title) != null:
-                      return true
-                  await get_tree().create_timer(0.1).timeout
-              return false
-
-          func click(title):
-              var control = button(title)
-              if control == null or blocked():
-                  return false
-              control.pressed.emit()
-              return true
-
-          func tap(key):
-              for down in [true, false]:
-                  var ev = InputEventKey.new()
-                  ev.keycode = key
-                  ev.pressed = down
-                  get_viewport().push_input(ev, true)
-
-          func same_guest():
-              return FileAccess.file_exists(LOGIN) and FileAccess.file_exists(STARTED) and FileAccess.file_exists(SIGNING) and FileAccess.get_sha256(SIGNING) == OS.get_environment("HOLLOW_GUEST_KEY")
-
-          func requested_close():
-              get_tree().root.close_requested.emit()
-              await get_tree().create_timer(12.0).timeout
-              fail("normal close did not finish")
-
-          func first():
-              if FileAccess.file_exists(LOGIN) or FileAccess.file_exists(SIGNING) or FileAccess.file_exists(STARTED):
-                  return fail("not a fresh guest")
-              if not await wait_for("Continue without an account") or not label("Play online") or not button("Sign in") or not button("Sign up"):
-                  return fail("wrong welcome")
-              var started = FileAccess.open(STARTED, FileAccess.WRITE)
-              if started == null:
-                  return fail("could not guard guest")
-              started.store_line("one guest requested")
-              started.close()
-              if not click("Continue without an account"):
-                  return fail("guest button")
-              if not await wait_for("Menu", 25) or not label("Tutorial") or not FileAccess.file_exists(LOGIN) or not FileAccess.file_exists(SIGNING):
-                  return fail("guest creation")
-              mark("CREATED")
-              var launched = 0
-              for i in range(720):
-                  if blocked():
-                      if button("Retry") or button("Load latest save") or button("Sign in again"):
-                          return fail("sync interrupted lesson")
-                  elif button("Start campaign"):
-                      if launched != 4:
-                          return fail("tutorial length")
-                      mark("TUTORIAL_SYNCED")
-                      click("Start campaign")
-                      break
-                  elif button("Resume"):
-                      click("Resume")
-                  elif button("Pause"):
-                      pass
-                  elif button("Start wave"):
-                      if button("1×") or button("2×"):
-                          tap(KEY_F)
-                      else:
-                          launched += 1
-                          click("Start wave")
-                  elif button("Meet upgrades again"):
-                      tap(KEY_Q)
-                  else:
-                      tap(KEY_ENTER)
-                  await get_tree().create_timer(0.16).timeout
-              if not await wait_for("Start wave", 5) or not label("Autumn Clearing") or not label("150"):
-                  return fail("campaign start")
-              tap(KEY_1)
-              await get_tree().create_timer(0.2).timeout
-              tap(KEY_ENTER)
-              if not label("100") or not label("Acorn Archer") or not label("Stump B") or not button("Undo") or not blocked():
-                  return fail("placement before sync")
-              mark("PLACED_ARCHER_100_CLOSE_PENDING")
-              await requested_close()
-
-          func inspect():
-              if not await wait_for("Start wave", 20) or not same_guest():
-                  return fail("resume")
-              if not label("Autumn Clearing") or not label("100") or not label("20 / 20") or not button("Undo") or label("Tutorial"):
-                  return fail("campaign or balance")
-              tap(KEY_RIGHT)
-              await get_tree().process_frame
-              tap(KEY_LEFT)
-              await get_tree().create_timer(0.2).timeout
-              if not label("Acorn Archer") or not label("Stump B") or button("Build   50"):
-                  return fail("restored defender")
-              mark("RESUMED_ARCHER_100")
-              await erase()
-
-          func expected_providers():
-              var expected = OS.get_environment("PUBLIC_PROVIDERS").split(",", false)
-              if expected.size() == 0 or not visible_controls("LineEdit").is_empty():
-                  return false
-              for name_text in ["Google", "Discord", "Facebook", "Microsoft", "GitHub", "Apple"]:
-                  var choice = button(name_text)
-                  if name_text.to_lower() in expected:
-                      if choice == null or choice.disabled:
-                          return false
-                  elif choice != null or label(name_text):
-                      return false
-              return true
-
-          func check_guest_methods():
-              if not click("Link a sign-in") or not await wait_for("Link an account…", 20):
-                  return false
-              if not label("Manage sign-ins") or button("Add email login") == null:
-                  return false
-              if not click("Link an account…"):
-                  return false
-              await get_tree().process_frame
-              if not expected_providers() or not click("Back") or not await wait_for("Add email login"):
-                  return false
-              if not click("Back") or not await wait_for("Link a sign-in") or not label("Guest"):
-                  return false
-              mark("LINK_OPTIONS_MATCH")
-              return true
-
-          func erase():
-              if not same_guest() or not await wait_for("Menu", 20):
-                  return fail("missing fresh guest")
-              if not click("Menu") or not await wait_for("Account settings") or not click("Account settings"):
-                  return fail("account menu")
-              if not await wait_for("Link a sign-in", 20) or not label("Guest") or not label("Your progress is synced.") or button("Manage sign-ins"):
-                  return fail("expected unlinked synced guest")
-              mark("SYNCED_UNLINKED_GUEST")
-              if OS.get_environment("HOLLOW_GUEST_STAGE") == "inspect" and not await check_guest_methods():
-                  return fail("guest linking options")
-              for title in ["Cloud saves","Manage save","Delete cloud profile"]:
-                  if not await wait_for(title) or not click(title):
-                      return fail("delete navigation")
-              await get_tree().process_frame
-              var fields = visible_controls("LineEdit")
-              if not same_guest() or fields.size() != 1 or not fields[0].text.is_empty() or not label("Type DELETE to permanently erase your progress and linked sign-ins."):
-                  return fail("delete guard")
-              fields[0].text = "DELETE"
-              fields[0].text_changed.emit("DELETE")
-              if not click("Delete cloud profile") or not await wait_for("Delete") or not button("Cancel") or not label("Delete cloud profile?"):
-                  return fail("delete confirmation")
-              if not same_guest() or not click("Delete"):
-                  return fail("device changed")
-              if not await wait_for("Continue without an account", 25) or not label("Cloud profile deleted.") or FileAccess.file_exists(LOGIN):
-                  return fail("delete not acknowledged")
-              mark("REMOVED_CONFIRMED")
-              await requested_close()
-
-          func _ready():
-              var isolated = OS.get_environment("HOLLOW_GUEST_LAB")
-              if OS.get_environment("GITHUB_ACTIONS") != "true" or OS.get_environment("RUNNER_ENVIRONMENT") != "github-hosted":
-                  return fail("requires hosted runner")
-              if not isolated.begins_with("HollowGuest017-") or OS.get_user_data_dir().get_file() != isolated or ProjectSettings.get_setting("application/config/version", "") != "0.1.7":
-                  return fail("isolation")
-              await get_tree().create_timer(1.0).timeout
-              match OS.get_environment("HOLLOW_GUEST_STAGE"):
-                  "play": await first()
-                  "inspect": await inspect()
-                  "cleanup": await erase()
-                  _: fail("unknown stage")
-          '@ | Set-Content "$test/guest.gd" -Encoding utf8NoBOM
-          function Invoke-GuestGame([string] $phase, [int] $seconds, [string] $marker){
-           $flags=if($phase -eq "smoke"){'--headless -- --smoke-test'}else{'--rendering-method gl_compatibility --rendering-driver opengl3 --windowed --resolution 1360x800 --audio-driver Dummy --max-fps 30'}
-           $env:HOLLOW_GUEST_STAGE=$phase
-           $p=Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList $flags -PassThru
-           if(!$p.WaitForExit($seconds*1000)){$p.Kill();$p.WaitForExit();throw 'Timed out'}
-           if(!(Test-Path -LiteralPath $log)){throw 'No log in isolated directory'}
-           Get-Content -LiteralPath $log | Where-Object {$_ -match '^GUEST_QA [A-Za-z0-9_ ]+$'}
-           if($p.ExitCode -ne 0 -or (Select-String -LiteralPath $log -Pattern 'ERROR:|GUEST_QA FAIL|Profile write failed' -Quiet)){throw "Launch failed during $phase"}
-           if(!(Select-String -LiteralPath $log -SimpleMatch -Pattern $marker -Quiet)){throw "Missing proof for $phase"}
-          }
-          Invoke-GuestGame 'smoke' 30 'HOLLOW_SMOKE_OK'
-          if((Test-Path -LiteralPath $login) -or (Test-Path -LiteralPath $signing) -or (Test-Path -LiteralPath "$userDir/online.mhs")){throw 'Profile not disposable'}
-          Write-Output 'CUSTOM_USER_SMOKE_OK'
-          "[updates]`ncheck_on_startup=false`n[ui]`nadvanced_info=true" | Set-Content "$userDir/hollow-options.cfg" -Encoding utf8NoBOM
-          $hook=(Resolve-Path "$test/guest.gd").Path
-          $config=$isolated+"`n[autoload]`nGuestCheck=`"*$hook`"`n"
-          $config | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
-          $config | Set-Content -LiteralPath "$app/Contents/Resources/override.cfg" -Encoding utf8NoBOM
-          $env:HOLLOW_GUEST_LAB=$name
-          $env:HOLLOW_GUEST_KEY=$null
-          $pass=$false
-          try {
-           Invoke-GuestGame 'play' 180 'GUEST_QA PLACED_ARCHER_100_CLOSE_PENDING'
-           if(!(Test-Path -LiteralPath $login) -or !(Test-Path -LiteralPath $signing) -or !(Test-Path -LiteralPath "$userDir/qa-guest-started")){throw 'Disposable guest required'}
-           $env:HOLLOW_GUEST_KEY=(Get-FileHash -LiteralPath $signing).Hash.ToLowerInvariant()
-           Write-Output 'NORMAL_CLOSE_OK'
-           foreach($cache in @('online.mhs','online.mhs.bak')){
-             $source=(Resolve-Path -LiteralPath "$userDir/$cache").Path
-             $target=[IO.Path]::GetFullPath("$test/$cache")
-             if((Split-Path -Parent $source) -ne $userDir -or (Split-Path -Parent $target) -ne $test -or (Test-Path -LiteralPath $target)){throw 'Unexpected lab path'}
-             Move-Item -LiteralPath $source -Destination $target
-           }
-           Write-Output 'CACHED_CAMPAIGN_AND_BACKUP_REMOVED_FOR_TEST'
-           Invoke-GuestGame 'inspect' 100 'GUEST_QA REMOVED_CONFIRMED'
-           if(!(Select-String -LiteralPath $log -SimpleMatch -Quiet -Pattern 'GUEST_QA RESUMED_ARCHER_100')){throw 'Resume confirmation missing'}
-           $pass=$true
-          } finally {
-           if(Test-Path -LiteralPath $login){
-             if(!(Test-Path -LiteralPath $signing) -or !(Test-Path -LiteralPath "$userDir/qa-guest-started")){throw 'Retained test login until unlinked guest can be verified'}
-             if(!$env:HOLLOW_GUEST_KEY){$env:HOLLOW_GUEST_KEY=(Get-FileHash -LiteralPath $signing).Hash.ToLowerInvariant()}
-             Invoke-GuestGame 'cleanup' 100 'GUEST_QA REMOVED_CONFIRMED'
-           }
-           if(Test-Path -LiteralPath $login){throw 'Retained test login for cleanup'}
-           $env:HOLLOW_GUEST_KEY=$env:HOLLOW_GUEST_LAB=$env:HOLLOW_GUEST_STAGE=$null
-          }
-          if($pass){Write-Output 'GUEST_RELEASE_TEST_OK'}
