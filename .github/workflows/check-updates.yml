@@ -7,15 +7,15 @@ on:
         type: choice
         required: true
         default: standard
-        options: [standard, apple15]
+        options: [standard, apple15, windows, intel]
 permissions:
-  contents: read
+  contents: write
 jobs:
   upgrade:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-26", "macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.runners == 'windows' && '["windows-2025"]' || inputs.runners == 'intel' && '["macos-15-intel"]' || inputs.runners == 'apple15' && '["macos-15"]' || '["windows-2025", "macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 9
     steps:
@@ -29,13 +29,13 @@ jobs:
             if ($LASTEXITCODE -or (Get-FileHash $output).Hash -ne $digest) { throw 'Release mismatch' }
           }
           if ($IsWindows) {
-            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-Windows-x64-0.1.4.zip' '70228d3ce93a2e20dc856a73e64c3968134a5e682f4d98b5b8c0c09d1c236ab5' old.zip
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' new.zip
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' old.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' 'c45cab6f3e38e2e4fc42b9bdf7d7e28c2659b2628b25dfee4dc353442cf0ce50' new.zip
           } else {
-            Get-VerifiedRelease v0.1.4 'Mushroom-Hollow-macOS-Universal-0.1.4.zip' 'ab36a0b24167735aeff0dd167b481acfdf7c29b43ab54f754025c85383661ce0' old.zip
-            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' new.zip
+            Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' old.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' 'c4073ab892eeca3a395858bf3cb223a1d3bf172912e2d9c0d0ce2e5233143dd7' new.zip
           }
-      - name: Probe automatic rollback and upgrade a real 0.1.4 profile
+      - name: Probe automatic rollback and upgrade a real 0.1.5 profile
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -88,7 +88,7 @@ jobs:
             Copy-Item new.zip "$work/release.zip"
             Unpack new.zip "$work/helper"
             $target=(Get-FileHash "$work/helper/$folder/$dll").Hash
-            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjUiLCJXaW5kb3dzIjp7IlNpemUiOjc4NTY4Mjk0LCJTaGEyNTYiOiI1MTA2MDA5ZWM5MmQyNDEyZjZkNTljZWQ0YjNhZWFiODYwNTI4ZTNhMzdmOTdhOThlZDcyNGEwYTRiNjMyZDVlIn0sIk1hY09TIjp7IlNpemUiOjEzMTQ2NTQ5OSwiU2hhMjU2IjoiNzJmNWM5ZTM1MGFkYzAyZjc0ZDMzMzM3MDM2NTQ0ZjY4MTk0N2ZmOTAyMGE0OWU0MTdmNjZmMTBhMTE0MWEwNyJ9fQ==","Signature":"5GDqK8BQqVG3mAWH8OthyDT0MS9Mz1SjF3Ed8mCOa/ggvrkx7AN+Q7/4vNIRJmHpQ0ByQlLzAKEZGope8KVM6g=="}')
+            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjYiLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYwOTc4LCJTaGEyNTYiOiJjNDVjYWI2ZjNlMzhlMmU0ZmM0MmI5YmRmN2Q3ZTI4YzI2NTliMjYyOGIyNWRmZWU0ZGMzNTM0NDJjZjBjZTUwIn0sIk1hY09TIjp7IlNpemUiOjEzMTY0NzYwMSwiU2hhMjU2IjoiYzQwNzNhYjg5MmVlY2EzYTM5NTg1OGJmM2NiMjIzYTFkM2JmMTcyOTEyZTJkOWMwZDBjZTJlNTIzMzE0M2RkNyJ9fQ==","Signature":"/SXbSTr+RBR1My0Z4Ej9b7+Yxf8rj/NPiwdgzdgR4lHibtFSDYOOYV7/rY1XTTev+syaq33UYAk1qWi6rlWxcA=="}')
             [IO.File]::WriteAllText("$work/original",$original)
             $stub = 'while (!(Test-Path -LiteralPath $args[0])) {Start-Sleep -Milliseconds 100}'
             Set-Content -LiteralPath "$work/wait.ps1" -Value $stub
@@ -104,11 +104,11 @@ jobs:
             Get-Content $log
             if ($fail) {
               if (!(Test-Path "$work/rolled-back") -or (Get-FileHash "$app/$dll").Hash -ne $original) {Get-ChildItem -Force $work; Get-ChildItem -Force $app; Get-ChildItem -Force "$work/previous"; throw 'Rollback failed'}
-              'Rejected invalid restart and restored 0.1.4'
+              'Rejected invalid restart and restored 0.1.5'
             } else {
               if (!(Test-Path "$work/started") -or !(Test-Path "$work/done") -or (Get-FileHash "$app/$dll").Hash -ne $target) {Get-ChildItem -Force $work; throw 'Replacement failed'}
               if ((Get-FileHash "$work/previous/$folder/$dll").Hash -ne $original) {throw 'Missing previous version'}
-              '0.1.5 opened with original profile'
+              '0.1.6 opened with original profile'
             }
             Check-Profile
           }
@@ -117,3 +117,7 @@ jobs:
           Open-Game '--headless --quit-after 20'
           Check-Profile
           'Save, key and backup still identical after restart'
+          $cache = "$data/online.mhs"
+          if (!(Test-Path $cache) -or !(Test-Path "$cache.key")) {throw 'Separate online cache missing'}
+          if (Test-Path "$save.cloud") {throw 'A login should require a player choice'}
+          'Online cache present. Offline and online campaigns remain separate.'
