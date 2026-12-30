@@ -30,10 +30,10 @@ jobs:
           }
           if ($IsWindows) {
             Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-Windows-x64-0.1.5.zip' '5106009ec92d2412f6d59ced4b3aeab860528e3a37f97a98ed724a0a4b632d5e' old.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' 'c45cab6f3e38e2e4fc42b9bdf7d7e28c2659b2628b25dfee4dc353442cf0ce50' new.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-Windows-x64-0.1.6.zip' '9397c293918fe74cb1cf6a15c43b88d08faa4ee236f880cd651d59e5f038719a' new.zip
           } else {
             Get-VerifiedRelease v0.1.5 'Mushroom-Hollow-macOS-Universal-0.1.5.zip' '72f5c9e350adc02f74d33337036544f681947ff9020a49e417f66f10a1141a07' old.zip
-            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' 'c4073ab892eeca3a395858bf3cb223a1d3bf172912e2d9c0d0ce2e5233143dd7' new.zip
+            Get-VerifiedRelease v0.1.6 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' '79f1ba5b2c601fdad990bbfd5075cd526a7ee63de2ec18d144f1e3c1ebe86f49' new.zip
           }
       - name: Probe automatic rollback and upgrade a real 0.1.5 profile
         shell: pwsh
@@ -88,7 +88,7 @@ jobs:
             Copy-Item new.zip "$work/release.zip"
             Unpack new.zip "$work/helper"
             $target=(Get-FileHash "$work/helper/$folder/$dll").Hash
-            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjYiLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYwOTc4LCJTaGEyNTYiOiJjNDVjYWI2ZjNlMzhlMmU0ZmM0MmI5YmRmN2Q3ZTI4YzI2NTliMjYyOGIyNWRmZWU0ZGMzNTM0NDJjZjBjZTUwIn0sIk1hY09TIjp7IlNpemUiOjEzMTY0NzYwMSwiU2hhMjU2IjoiYzQwNzNhYjg5MmVlY2EzYTM5NTg1OGJmM2NiMjIzYTFkM2JmMTcyOTEyZTJkOWMwZDBjZTJlNTIzMzE0M2RkNyJ9fQ==","Signature":"/SXbSTr+RBR1My0Z4Ej9b7+Yxf8rj/NPiwdgzdgR4lHibtFSDYOOYV7/rY1XTTev+syaq33UYAk1qWi6rlWxcA=="}')
+            [IO.File]::WriteAllText("$work/manifest.json", '{"Payload":"eyJQcm9kdWN0IjoiTXVzaHJvb20gSG9sbG93LzEiLCJWZXJzaW9uIjoiMC4xLjYiLCJXaW5kb3dzIjp7IlNpemUiOjc4NjYxMDU1LCJTaGEyNTYiOiI5Mzk3YzI5MzkxOGZlNzRjYjFjZjZhMTVjNDNiODhkMDhmYWE0ZWUyMzZmODgwY2Q2NTFkNTllNWYwMzg3MTlhIn0sIk1hY09TIjp7IlNpemUiOjEzMTY0NzYyNSwiU2hhMjU2IjoiNzlmMWJhNWIyYzYwMWZkYWQ5OTBiYmZkNTA3NWNkNTI2YTdlZTYzZGUyZWMxOGQxNDRmMWUzYzFlYmU4NmY0OSJ9fQ==","Signature":"3Hj0VJO11HAUb25HuzCOxsxR/QQNoCd7/KB+H0i4C55RtZLoc+qaUnS2XRRjsyW2yWCrFix/BOeOHi7RCdct/A=="}')
             [IO.File]::WriteAllText("$work/original",$original)
             $stub = 'while (!(Test-Path -LiteralPath $args[0])) {Start-Sleep -Milliseconds 100}'
             Set-Content -LiteralPath "$work/wait.ps1" -Value $stub

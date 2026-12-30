@@ -28,7 +28,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $file = if ($IsWindows) { 'Mushroom-Hollow-Windows-x64-0.1.6.zip' } else { 'Mushroom-Hollow-macOS-Universal-0.1.6.zip' }
-          $hash = if ($IsWindows) { 'c45cab6f3e38e2e4fc42b9bdf7d7e28c2659b2628b25dfee4dc353442cf0ce50' } else { 'c4073ab892eeca3a395858bf3cb223a1d3bf172912e2d9c0d0ce2e5233143dd7' }
+          $hash = if ($IsWindows) { '9397c293918fe74cb1cf6a15c43b88d08faa4ee236f880cd651d59e5f038719a' } else { '79f1ba5b2c601fdad990bbfd5075cd526a7ee63de2ec18d144f1e3c1ebe86f49' }
           gh release download v0.1.6 -R $env:GITHUB_REPOSITORY --pattern $file --output package.zip
           if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash -ne $hash) { throw 'Archive missing or digest mismatch' }
       - name: Check a fresh install, device signing, online menu and restart
